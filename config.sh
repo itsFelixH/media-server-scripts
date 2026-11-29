@@ -23,7 +23,8 @@
 #   Notify:     NOTIFY_ON_SUCCESS, NOTIFY_ON_FAILURE, FOOTER_PREFIX
 #   Defaults:   MEDIA_ANALYZER_DIR, MEDIA_ANALYZER_THRESHOLD_GB, MEDIA_ANALYZER_MIN_BITRATE,
 #               ENCODE_QUEUE_DIR, ENCODE_QUEUE_LIMIT, ENCODE_QUEUE_MIN_SIZE_GB, ENCODE_QUEUE_HEVC_RATIO
-#   Functions:  discord_notify()
+#   Functions:  discord_notify(), remote_image_digest(), image_update_available(),
+#               container_update_available()
 
 # Determine scripts directory (caller should set SCRIPTS_DIR before sourcing, or we detect it)
 if [ -z "$SCRIPTS_DIR" ]; then
@@ -175,6 +176,63 @@ ENCODE_QUEUE_DIR="$TV_DIR"
 ENCODE_QUEUE_LIMIT=50
 ENCODE_QUEUE_MIN_SIZE_GB=1
 ENCODE_QUEUE_HEVC_RATIO=45
+
+# --- Docker image helpers ---
+# Digest comparison shared by the PiBoard collector and maintenance.sh. Multi-arch
+# tags (kometateam/kometa, ghcr.io/dannyvfilms/floppy, openthread/border-router)
+# must be compared through buildx: `docker manifest inspect` only returns the
+# per-platform manifests, whose digests never match the multi-arch index digest
+# stored in .RepoDigests — that made every check report "update available".
+
+# Registry digest of an image tag, without pulling it. Empty when unknown.
+remote_image_digest() {
+    local image="$1" digest
+    digest=$(timeout 30 docker buildx imagetools inspect "$image" \
+        --format '{{.Manifest.Digest}}' 2>/dev/null | head -1)
+    if [ -z "$digest" ]; then
+        # Fallback for single-arch images and hosts without buildx
+        digest=$(timeout 30 docker manifest inspect "$image" 2>/dev/null \
+            | jq -r '.config.digest // empty' 2>/dev/null)
+    fi
+    printf '%s' "$digest"
+}
+
+# Echo true when the registry tag points at a newer digest than the local image.
+# Unknown digests count as "no update" — never pull just to find out.
+image_update_available() {
+    local image="$1" local_digest remote_digest
+    if [ -z "$image" ]; then
+        echo false
+        return 0
+    fi
+    local_digest=$(docker image inspect "$image" \
+        --format='{{index .RepoDigests 0}}' 2>/dev/null | cut -d'@' -f2)
+    remote_digest=$(remote_image_digest "$image")
+    if [ -n "$local_digest" ] && [ -n "$remote_digest" ] \
+        && [ "$local_digest" != "$remote_digest" ]; then
+        echo true
+    else
+        echo false
+    fi
+}
+
+# Echo true when a container is not running the current image of its tag: either a
+# newer image sits in the image store but the container was never recreated, or the
+# registry tag has moved past the local one. Never pulls.
+container_update_available() {
+    local container="$1" image="$2" running_id tag_id
+    if [ -z "$container" ] || [ -z "$image" ]; then
+        echo false
+        return 0
+    fi
+    running_id=$(docker inspect --format='{{.Image}}' "$container" 2>/dev/null)
+    tag_id=$(docker image inspect --format='{{.Id}}' "$image" 2>/dev/null)
+    if [ -n "$running_id" ] && [ -n "$tag_id" ] && [ "$running_id" != "$tag_id" ]; then
+        echo true
+        return 0
+    fi
+    image_update_available "$image"
+}
 
 # --- Discord helpers ---
 # Shared by all scripts. Set NO_DISCORD=true in your script to suppress.
