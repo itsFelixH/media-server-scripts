@@ -14,6 +14,13 @@
 # would report a missing overlay file instead); they are kept valid between runs.
 # UMTK overwrites the placeholder with real content as soon as a show matches.
 #
+# TSSK also hardcodes `label.not: Coming Soon, RequestNeeded` in the New Show
+# overlays while the RequestNeeded label only exists when UMTK's
+# `label_request_needed` option is enabled. With the option off (the default
+# here) Kometa aborts those overlays with
+#   "Plex Error: label: RequestNeeded not found"
+# so the undefined label is stripped from the generated files as well.
+#
 # Usage:
 #   ./fix-umtk-overlays.sh [options]
 #
@@ -33,7 +40,9 @@ Usage: fix-umtk-overlays.sh [options]
 Rewrites UMTK overlay files that contain no overlay definitions (empty files,
 comment-only files, or `overlays: {}` / `overlays: []`) with a valid overlay that
 matches no library item, so every file listed in ~/kometa/config/config.yml loads
-without error.
+without error. Also strips the `RequestNeeded` label filter that TSSK hardcodes
+into the New Show overlays while UMTK's `label_request_needed` is disabled
+(Kometa otherwise fails those overlays with "label: RequestNeeded not found").
 
 Options:
   -h, --help      Show this help message
@@ -71,6 +80,25 @@ fi
 ####### FUNCTIONS #######
 SCRIPT_NAME="fix-umtk-overlays.sh"
 PLACEHOLDER_TITLE="zzz-umtk-placeholder-no-match-zzz"
+
+# TSSK writes `label.not: Coming Soon, RequestNeeded` into the New Show overlays
+# unconditionally, but the label is only created when UMTK maintains it. Keep the
+# filter only when ~/UMTK/config/config.yml enables `label_request_needed`.
+REQUEST_NEEDED_LABEL=false
+if grep -qiE "^[[:space:]]*'?label_request_needed'?[[:space:]]*:[[:space:]]*['\"]?true" \
+    "$UMTK_CONFIG_DIR/config.yml" 2>/dev/null; then
+    REQUEST_NEEDED_LABEL=true
+fi
+
+# Remove the undefined RequestNeeded label from a `label.not` filter and report
+# whether the file was changed (returns 0 = changed, 1 = untouched).
+strip_request_needed_label() {
+    local file="$1"
+    [ "$REQUEST_NEEDED_LABEL" = true ] && return 1
+    grep -qE 'label\.not:[[:space:]]*Coming Soon,[[:space:]]*RequestNeeded' "$file" 2>/dev/null || return 1
+    sed -i -E 's/label\.not:([[:space:]]*)Coming Soon,[[:space:]]*RequestNeeded/label.not:\1Coming Soon/' "$file"
+    return 0
+}
 
 # Write a Kometa-valid overlay block that cannot match any library item:
 #   - plex_all + a never-matching filter -> the overlay queue stays empty
@@ -117,6 +145,7 @@ fi
 CHECKED=0
 FIXED=0
 REAL=0
+SANITISED=0
 
 for file in "$UMTK_OUTPUT_DIR"/*_OVERLAYS.yml; do
     [ -e "$file" ] || continue
@@ -134,9 +163,13 @@ for file in "$UMTK_OUTPUT_DIR"/*_OVERLAYS.yml; do
         echo "  [+] placeholder written: $(basename "$file")"
     else
         REAL=$((REAL + 1))
+        if strip_request_needed_label "$file"; then
+            SANITISED=$((SANITISED + 1))
+            echo "  [+] undefined RequestNeeded label filter removed: $(basename "$file")"
+        fi
     fi
 done
 
 echo
-echo "[✓] $CHECKED overlay file(s) checked: $FIXED placeholder(s) written, $REAL with real content"
+echo "[✓] $CHECKED overlay file(s) checked: $FIXED placeholder(s) written, $REAL with real content, $SANITISED label filter(s) cleaned"
 exit 0
