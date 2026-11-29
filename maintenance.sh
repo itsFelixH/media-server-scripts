@@ -149,17 +149,17 @@ check_docker_updates() {
         image=$(grep -oP '(?<=image: ).*' "$compose_dir/docker-compose.yml" 2>/dev/null | tr -d ' "'"'"'')
         [ -z "$image" ] && continue
 
-        # Get local digest
-        local local_digest
-        local_digest=$(docker image inspect "$image" --format='{{index .RepoDigests 0}}' 2>/dev/null | cut -d'@' -f2)
-
-        # Get remote digest (without pulling the image)
+        # A container is behind when a newer image was pulled but never applied, or
+        # when the registry tag moved past the local digest. container_update_available()
+        # owns that rule; the extra digest lookup only fills the "could not check" line.
+        # (It must not use `docker manifest inspect`: multi-arch tags only expose their
+        # per-platform manifests there, which reported every such image as outdated.)
         local remote_digest
-        remote_digest=$(docker manifest inspect "$image" 2>/dev/null | jq -r '.config.digest // .manifests[0].digest // empty' 2>/dev/null)
+        remote_digest=$(remote_image_digest "$image")
 
-        if [ -z "$local_digest" ] || [ -z "$remote_digest" ]; then
+        if [ -z "$remote_digest" ]; then
             echo "  [?] $container ($image) — could not check"
-        elif [ "$local_digest" != "$remote_digest" ]; then
+        elif [ "$(container_update_available "$container" "$image")" = true ]; then
             echo "  [↑] $container ($image) — update available"
             ((updates_available++))
         else
