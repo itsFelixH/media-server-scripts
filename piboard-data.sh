@@ -387,17 +387,13 @@ if [ "$TODAY" != "$_last_updates_check" ]; then
             _created_ts=$(date -d "$_created" +%s 2>/dev/null) || _created_ts=0
             [ "$_created_ts" -gt 0 ] && _days=$(( ($(date +%s) - _created_ts) / 86400 ))
         fi
-        # Check for update by comparing image ID before/after pull.
-        # The pull is bounded: it runs while holding /tmp/piboard-data.lock, so a
-        # stalled registry connection used to block every later run (no timeout =
-        # dashboard frozen until the pull finally returned).
-        _has_update="false"
-        if [ -n "$_img" ]; then
-            _local_id=$(docker images --format='{{.ID}}' "$_img" 2>/dev/null | head -1)
-            timeout 120 docker pull "$_img" >/dev/null 2>&1
-            _new_id=$(docker images --format='{{.ID}}' "$_img" 2>/dev/null | head -1)
-            [ -n "$_local_id" ] && [ -n "$_new_id" ] && [ "$_local_id" != "$_new_id" ] && _has_update="true"
-        fi
+        # Detect updates by comparing ids/digests instead of pulling: a daily pull
+        # of every image left ~15 GB of dangling layers each week for the Monday
+        # prune to collect. container_update_available() also reports a container
+        # that is merely *behind* an already-pulled image, and its registry lookups
+        # are bounded by timeouts (this runs under /tmp/piboard-data.lock, so it
+        # must never block on a stalled registry).
+        _has_update=$(container_update_available "$_ctr" "$_img")
         _docker_updates=$(echo "$_docker_updates" | jq --arg n "$_ctr" --argjson d "$_days" --argjson u "$_has_update" --arg img "${_img:-}" '. + [{name:$n,age_days:$d,update_available:$u,image:$img}]')
     done
     jq -n \
