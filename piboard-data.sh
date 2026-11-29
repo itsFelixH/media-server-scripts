@@ -394,7 +394,7 @@ if [ "$TODAY" != "$_last_updates_check" ]; then
         _has_update="false"
         if [ -n "$_img" ]; then
             _local_id=$(docker images --format='{{.ID}}' "$_img" 2>/dev/null | head -1)
-            _pull_output=$(timeout 120 docker pull "$_img" 2>&1)
+            timeout 120 docker pull "$_img" >/dev/null 2>&1
             _new_id=$(docker images --format='{{.ID}}' "$_img" 2>/dev/null | head -1)
             [ -n "$_local_id" ] && [ -n "$_new_id" ] && [ "$_local_id" != "$_new_id" ] && _has_update="true"
         fi
