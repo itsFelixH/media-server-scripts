@@ -198,16 +198,19 @@ remote_image_digest() {
 }
 
 # Echo true when the registry tag points at a newer digest than the local image.
-# Unknown digests count as "no update" — never pull just to find out.
+# Unknown digests count as "no update" — never pull just to find out. Pass an
+# already fetched registry digest as $2 to skip the second registry request.
 image_update_available() {
-    local image="$1" local_digest remote_digest
+    local image="$1" remote_digest="${2:-}" local_digest
     if [ -z "$image" ]; then
         echo false
         return 0
     fi
     local_digest=$(docker image inspect "$image" \
         --format='{{index .RepoDigests 0}}' 2>/dev/null | cut -d'@' -f2)
-    remote_digest=$(remote_image_digest "$image")
+    if [ -z "$remote_digest" ]; then
+        remote_digest=$(remote_image_digest "$image")
+    fi
     if [ -n "$local_digest" ] && [ -n "$remote_digest" ] \
         && [ "$local_digest" != "$remote_digest" ]; then
         echo true
@@ -218,9 +221,10 @@ image_update_available() {
 
 # Echo true when a container is not running the current image of its tag: either a
 # newer image sits in the image store but the container was never recreated, or the
-# registry tag has moved past the local one. Never pulls.
+# registry tag has moved past the local one. Never pulls. Pass an already fetched
+# registry digest as $3 to avoid a second registry request.
 container_update_available() {
-    local container="$1" image="$2" running_id tag_id
+    local container="$1" image="$2" registry_digest="${3:-}" running_id tag_id
     if [ -z "$container" ] || [ -z "$image" ]; then
         echo false
         return 0
@@ -231,7 +235,7 @@ container_update_available() {
         echo true
         return 0
     fi
-    image_update_available "$image"
+    image_update_available "$image" "$registry_digest"
 }
 
 # --- Discord helpers ---
