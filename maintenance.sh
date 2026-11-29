@@ -134,32 +134,26 @@ check_docker_updates() {
     local updates_available=0
 
     for container in "${DOCKER_CONTAINERS[@]}"; do
-        local compose_dir="$HOME/docker/$container"
-        case "$container" in
-            matter-server|otbr) compose_dir="$HOME/docker/homeassistant" ;;
-            floppy-redis) compose_dir="$HOME/docker/floppy" ;;
-            homeboard) compose_dir="$HOME/git/homeboard" ;;
-        esac
-        if [ ! -f "$compose_dir/docker-compose.yml" ]; then
-            continue
-        fi
-
-        # Get the image name from the compose file
+        # Image the container actually runs. Reading it out of the compose file broke
+        # on multi-service stacks (floppy, homeassistant): the grep matched every
+        # "image:" line and produced a multi-line, unusable reference.
         local image
-        image=$(grep -oP '(?<=image: ).*' "$compose_dir/docker-compose.yml" 2>/dev/null | tr -d ' "'"'"'')
+        image=$(docker inspect --format='{{.Config.Image}}' "$container" 2>/dev/null)
         [ -z "$image" ] && continue
+
 
         # A container is behind when a newer image was pulled but never applied, or
         # when the registry tag moved past the local digest. container_update_available()
-        # owns that rule; the extra digest lookup only fills the "could not check" line.
-        # (It must not use `docker manifest inspect`: multi-arch tags only expose their
-        # per-platform manifests there, which reported every such image as outdated.)
+        # owns that rule; the digest fetched here is passed along so each container
+        # costs exactly one registry request. (It must not use `docker manifest
+        # inspect`: multi-arch tags only expose their per-platform manifests there,
+        # which reported every such image as outdated.)
         local remote_digest
         remote_digest=$(remote_image_digest "$image")
 
         if [ -z "$remote_digest" ]; then
             echo "  [?] $container ($image) — could not check"
-        elif [ "$(container_update_available "$container" "$image")" = true ]; then
+        elif [ "$(container_update_available "$container" "$image" "$remote_digest")" = true ]; then
             echo "  [↑] $container ($image) — update available"
             ((updates_available++))
         else
