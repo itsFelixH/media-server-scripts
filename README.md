@@ -63,7 +63,7 @@ bash healthcheck.sh
 | `episode-gaps.sh` | Find TV shows with missing episodes vs TMDB | Sundays 03:00 |
 | `storage-report.sh` | Disk usage breakdown by folder/codec/resolution (both libraries) | 28th of month |
 | `plex-vs-arrs.sh` | Compare Plex library against Radarr/Sonarr | Sundays 02:30 |
-| `fix-umtk-overlays.sh` | Rewrite empty UMTK overlay placeholders so Kometa can load them | Daily 02:30 |
+| `fix-umtk-overlays.sh` | Rewrite empty UMTK overlay placeholders and drop undefined label filters so Kometa can load them | Daily 02:30 |
 | `media-analyzer.sh` | Filter/analyze video files by codec, resolution, size | Manual |
 | `runkometa.sh` | Interactive Kometa runner with library/mode selection | Manual |
 | `piboard-api.py` | PiBoard action button API server (port 5052) | Always running (systemd) |
@@ -87,6 +87,7 @@ Monitors system resources and service health. Runs silently, logs output, and se
 - **Disk**: Mount check (`/mnt/Media`), disk usage percentage
 - **Hardware**: CPU temperature (Raspberry Pi `vcgencmd` or `/sys/class/thermal/`), RAM usage
 - **Network**: Internet connectivity ping
+- **Containers**: running/health state with auto-restart, plus restarts *since the previous check* (baseline in `logs/healthcheck/.container-restart-counts`) so a single past crash loop does not warn forever
 - **UMTK overlays**: every `/umtk/*.yml` referenced by the Kometa config exists, and no `*_OVERLAYS.yml` is empty or has an empty `overlays:` block (`overlays: {}`, `overlays: []`, bare key, comment-only) — repaired on the spot via `fix-umtk-overlays.sh`
 - **Maintenance**: Days since last `maintenance.sh` run
 
@@ -180,9 +181,11 @@ Daily report archiving script. Checks for modified JSON/MD reports in `reports/`
 
 UMTK writes a comment-only `*_OVERLAYS.yml` when a category has no matching library items, and Kometa then refuses to load that file (`YAML Error: overlays attribute is required`). This script rewrites such placeholders (`overlays: {}`, `overlays: []`, bare `overlays:`, empty or comment-only files) with a valid overlay that matches nothing, so every overlay file referenced in `~/kometa/config/config.yml` loads cleanly and applies no artwork. UMTK overwrites the placeholder as soon as a show matches.
 
+It also strips the `RequestNeeded` label filter that TSSK hardcodes into the New Show overlays (`label.not: Coming Soon, RequestNeeded`). The label only exists when UMTK's `label_request_needed` option is enabled; while it is disabled, Kometa aborts those overlays with `Plex Error: label: RequestNeeded not found`.
+
 #### Config keys used
 
-`tools.umtk_output` (default `~/UMTK/kometa`)
+`tools.umtk_output` (default `~/UMTK/kometa`), `tools.umtk` (UMTK config dir, to read `label_request_needed`)
 
 #### Output
 
