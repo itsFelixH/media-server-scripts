@@ -183,8 +183,16 @@ update_containers() {
         esac
         if [ -f "$compose_dir/docker-compose.yml" ]; then
             echo "Updating $container..."
+            local image
+            image=$(docker inspect --format='{{.Config.Image}}' "$container" 2>/dev/null)
             if cd "$compose_dir" && docker compose pull "$container" 2>&1 | grep -q "Downloaded newer image\|Pull complete"; then
                 docker compose up -d "$container"
+                # `up -d` does not reliably recreate a container whose image was just
+                # pulled (piboard kept running its old nginx image), so verify the
+                # container is on the tag's image and force it when it is not.
+                if [ "$(container_update_available "$container" "$image")" = true ]; then
+                    docker compose up -d --force-recreate --no-deps "$container" >/dev/null 2>&1
+                fi
                 echo "[✓] $container updated and restarted"
                 ((updated++))
             else
