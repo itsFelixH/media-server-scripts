@@ -141,13 +141,36 @@ for container in "${DOCKER_CONTAINERS[@]}"; do
     fi
 done
 
-# Check Docker container restart counts (>threshold restarts suggests instability)
+# Check Docker container restart counts. RestartCount is a lifetime total, so one
+# past crash loop (e.g. otbr during a firmware hiccup) warned every 30 minutes
+# forever. Compare against the previous check instead and only report containers
+# that restarted since then; the first sighting just records the baseline.
+RESTART_STATE_FILE="$LOG_DIR/healthcheck/.container-restart-counts"
+declare -A prev_restarts=()
+if [ -f "$RESTART_STATE_FILE" ]; then
+    while IFS='=' read -r _ctr_name _ctr_count; do
+        [ -n "$_ctr_name" ] && prev_restarts["$_ctr_name"]="$_ctr_count"
+    done < "$RESTART_STATE_FILE"
+fi
+restart_state=""
 for container in "${DOCKER_CONTAINERS[@]}"; do
     restarts=$(docker inspect --format='{{.RestartCount}}' "$container" 2>/dev/null)
-    if [ -n "$restarts" ] && [ "$restarts" -gt "$THRESH_CONTAINER_RESTART_WARN" ]; then
-        WARNINGS+=("Container $container has restarted $restarts times")
+    if [ -z "$restarts" ]; then
+        continue
+    fi
+    restart_state+="$container=$restarts"$'\n'
+    previous="${prev_restarts[$container]:-}"
+    [ -z "$previous" ] && continue
+    if [ "$restarts" -gt "$previous" ]; then
+        restart_delta=$(( restarts - previous ))
+        if [ "$restart_delta" -gt "$THRESH_CONTAINER_RESTART_WARN" ]; then
+            ISSUES+=("Container $container restarted $restart_delta times since the last check ($restarts total, crash loop)")
+        else
+            WARNINGS+=("Container $container restarted $restart_delta time(s) since the last check ($restarts total)")
+        fi
     fi
 done
+printf '%s' "$restart_state" > "$RESTART_STATE_FILE"
 
 # Check disk space (root)
 disk_usage=$(df / | awk 'NR==2 {print $5}' | tr -d '%')
@@ -371,7 +394,9 @@ if [ -d "$UMTK_OUTPUT_DIR" ]; then
 
     if [ ${#umtk_invalid[@]} -gt 0 ]; then
         echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-HEAL: ${#umtk_invalid[@]} unloadable UMTK overlay file(s), running fix-umtk-overlays.sh" >> "$LOG_FILE"
-        "$SCRIPTS_DIR/fix-umtk-overlays.sh" -q >/dev/null 2>&1
+        # Run through bash: the scripts live on an SMB share where Windows edits
+        # drop the execute bit, which silently broke this repair in the past.
+        bash "$SCRIPTS_DIR/fix-umtk-overlays.sh" -q >/dev/null 2>&1
         still_invalid=()
         for name in "${umtk_invalid[@]}"; do
             umtk_overlay_is_valid "$UMTK_OUTPUT_DIR/$name" || still_invalid+=("$name")
