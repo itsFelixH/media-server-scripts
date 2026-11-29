@@ -358,8 +358,10 @@ _last_updates_check=""
 [ -f "$UPDATES_CACHE" ] && _last_updates_check=$(cat "$UPDATES_CACHE")
 
 if [ "$TODAY" != "$_last_updates_check" ]; then
-    _apt_count=$(apt list --upgradable 2>/dev/null | grep -c "/" 2>/dev/null) || _apt_count=0
-    _plex_update=$(apt list --upgradable 2>/dev/null | grep -q "plexmediaserver" && echo "true" || echo "false")
+    # Single apt query for both values (an apt list round trip takes seconds)
+    _apt_upgradable=$(apt list --upgradable 2>/dev/null)
+    _apt_count=$(printf '%s\n' "$_apt_upgradable" | grep -c "/") || _apt_count=0
+    printf '%s\n' "$_apt_upgradable" | grep -q "plexmediaserver" && _plex_update="true" || _plex_update="false"
     _radarr_latest="" _sonarr_latest=""
     _radarr_current="" _sonarr_current=""
     if [ -n "$API_KEY_RADARR" ]; then
@@ -385,11 +387,14 @@ if [ "$TODAY" != "$_last_updates_check" ]; then
             _created_ts=$(date -d "$_created" +%s 2>/dev/null) || _created_ts=0
             [ "$_created_ts" -gt 0 ] && _days=$(( ($(date +%s) - _created_ts) / 86400 ))
         fi
-        # Check for update by comparing image ID before/after pull
+        # Check for update by comparing image ID before/after pull.
+        # The pull is bounded: it runs while holding /tmp/piboard-data.lock, so a
+        # stalled registry connection used to block every later run (no timeout =
+        # dashboard frozen until the pull finally returned).
         _has_update="false"
         if [ -n "$_img" ]; then
             _local_id=$(docker images --format='{{.ID}}' "$_img" 2>/dev/null | head -1)
-            _pull_output=$(docker pull "$_img" 2>&1)
+            _pull_output=$(timeout 120 docker pull "$_img" 2>&1)
             _new_id=$(docker images --format='{{.ID}}' "$_img" 2>/dev/null | head -1)
             [ -n "$_local_id" ] && [ -n "$_new_id" ] && [ "$_local_id" != "$_new_id" ] && _has_update="true"
         fi
