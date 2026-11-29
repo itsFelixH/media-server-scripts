@@ -48,13 +48,30 @@ bash healthcheck.sh
 
 ---
 
+## Nightly run order (UMTK → overlay repair → Kometa)
+
+UMTK generates the overlay files *inside its own container*, so the jobs around it are
+ordered deliberately — Kometa aborts a run when a referenced overlay file is missing or
+parses to an empty `overlays:` block:
+
+| Time (UTC) | Job | Why it matters |
+|------------|-----|----------------|
+| 01:00 | `umtk` container (`CRON=0 2 * * *`, `TZ=Europe/Berlin`, ~6 s runtime) | Writes `~/UMTK/kometa/*_OVERLAYS.yml` incl. the TSSK `label.not` filters |
+| 02:30 | `fix-umtk-overlays.sh` (cron) | Rewrites empty placeholders, strips the undefined `RequestNeeded` label filter |
+| 04:00 | `kometa` container (`05:00` Europe/Berlin) | Consumes the repaired overlays |
+
+`healthcheck.sh` (every 30 min) is the safety net: it re-runs the repair whenever an
+overlay file would not load, so a missed 02:30 run heals within half an hour.
+
+---
+
 ## Scripts Overview
 
 | Script | Purpose | Schedule |
 |--------|---------|----------|
 | `healthcheck.sh` | Monitor services, disk, memory, temperature, APIs | Every 30 min |
 | `piboard-data.sh` | PiBoard data (system stats, services, last runs, network) | Every 1 min |
-| `maintenance.sh` | System updates, Docker updates, Docker prune, log rotation, diagnostics | Mondays 03:00 |
+| `maintenance.sh` | System updates, Docker updates, Docker prune, log rotation, diagnostics | Mondays 06:00 |
 | `backup.sh` | Archive all configs to media drive | Sundays 01:00 |
 | `archive-reports.sh` | Copy changed reports to archive with date stamps | Daily 05:30 |
 | `library-catalog.sh` | Snapshot library contents with diff tracking | Sundays 01:30 |
