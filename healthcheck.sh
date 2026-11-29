@@ -153,6 +153,11 @@ if [ -f "$RESTART_STATE_FILE" ]; then
     done < "$RESTART_STATE_FILE"
 fi
 restart_state=""
+# Timestamp of the previous check bounds the log excerpt in the crash report below.
+since_last_check=""
+if [ -f "$RESTART_STATE_FILE" ]; then
+    since_last_check=$(date -d "@$(stat -c %Y "$RESTART_STATE_FILE")" '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)
+fi
 for container in "${DOCKER_CONTAINERS[@]}"; do
     restarts=$(docker inspect --format='{{.RestartCount}}' "$container" 2>/dev/null)
     if [ -z "$restarts" ]; then
@@ -163,10 +168,27 @@ for container in "${DOCKER_CONTAINERS[@]}"; do
     [ -z "$previous" ] && continue
     if [ "$restarts" -gt "$previous" ]; then
         restart_delta=$(( restarts - previous ))
+        # Container logs die with the next recreate and journald only keeps dockerd's
+        # view, so the 27 unexplained otbr restarts of 2026-11-28 left no evidence at
+        # all. Persist the exit state plus everything logged since the previous check.
+        crash_log="$LOG_DIR/healthcheck/container-crashes.log"
+        mkdir -p "$LOG_DIR/healthcheck"
+        {
+            printf '=== %s  %s restarted %s time(s) (%s total)\n' \
+                "$(date '+%Y-%m-%d %H:%M:%S')" "$container" "$restart_delta" "$restarts"
+            docker inspect --format '  exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error="{{.State.Error}}" last_start={{.State.StartedAt}} image={{.Config.Image}}' "$container" 2>/dev/null
+            if [ -n "$since_last_check" ]; then
+                timeout 10 docker logs --since "$since_last_check" "$container" 2>&1 | tail -25 | sed 's/^/  | /'
+            else
+                timeout 10 docker logs --tail 25 "$container" 2>&1 | sed 's/^/  | /'
+            fi
+            echo
+        } >> "$crash_log" 2>&1
+
         if [ "$restart_delta" -gt "$THRESH_CONTAINER_RESTART_WARN" ]; then
-            ISSUES+=("Container $container restarted $restart_delta times since the last check ($restarts total, crash loop)")
+            ISSUES+=("Container $container restarted $restart_delta times since the last check ($restarts total, crash loop) — see $crash_log")
         else
-            WARNINGS+=("Container $container restarted $restart_delta time(s) since the last check ($restarts total)")
+            WARNINGS+=("Container $container restarted $restart_delta time(s) since the last check ($restarts total) — see $crash_log")
         fi
     fi
 done
