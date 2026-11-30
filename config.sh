@@ -9,6 +9,7 @@
 #   Server:     SERVER_HOSTNAME
 #   Plex:       PLEX_URL, PLEX_TOKEN
 #   API Keys:   API_KEY_RADARR, API_KEY_SONARR
+#   Music:      MA_URL, MA_TOKEN, MA_HA_CONFIG
 #   Discord:    DISCORD_ALERTS, DISCORD_NOTIFICATIONS, DISCORD_DESC_LIMIT
 #   Paths:      KOMETA_CONFIG, METADATA_DIR, SCRIPTS_DIR, LOG_DIR, REPORT_DIR,
 #               REPORTS_DIR, MOVIES_DIR, TV_DIR, BACKUP_DIR,
@@ -24,7 +25,7 @@
 #   Defaults:   MEDIA_ANALYZER_DIR, MEDIA_ANALYZER_THRESHOLD_GB, MEDIA_ANALYZER_MIN_BITRATE,
 #               ENCODE_QUEUE_DIR, ENCODE_QUEUE_LIMIT, ENCODE_QUEUE_MIN_SIZE_GB, ENCODE_QUEUE_HEVC_RATIO
 #   Functions:  discord_notify(), remote_image_digest(), image_update_available(),
-#               container_update_available()
+#               container_update_available(), ma_token(), ma_api()
 
 # Determine scripts directory (caller should set SCRIPTS_DIR before sourcing, or we detect it)
 if [ -z "$SCRIPTS_DIR" ]; then
@@ -107,6 +108,11 @@ PLEX_TOKEN="$(_cfg plex.token)"
 API_KEY_RADARR="$(_cfg api_keys.radarr)"
 API_KEY_SONARR="$(_cfg api_keys.sonarr)"
 
+# Music Assistant (optional — healthcheck/PiBoard degrade gracefully if unreachable)
+MA_URL="$(_cfg music.url "http://localhost:8095")"
+MA_TOKEN="$(_cfg music.token)"
+MA_HA_CONFIG="$(_cfg music.ha_config "$HOME/docker/homeassistant/config")"
+
 # Discord
 DISCORD_ALERTS="$(_cfg discord.alerts)"
 DISCORD_NOTIFICATIONS="$(_cfg discord.notifications)"
@@ -176,6 +182,40 @@ ENCODE_QUEUE_DIR="$TV_DIR"
 ENCODE_QUEUE_LIMIT=50
 ENCODE_QUEUE_MIN_SIZE_GB=1
 ENCODE_QUEUE_HEVC_RATIO=45
+
+# --- Music Assistant helpers ---
+# The MA server speaks JSON-RPC over HTTP: POST <url>/api with a bearer token.
+# When music.token is empty we reuse the long-lived token the Home Assistant
+# integration created (valid for a year), so no credential is duplicated here.
+
+# Echo the bearer token to use, or nothing when none is available.
+ma_token() {
+    if [ -n "$MA_TOKEN" ]; then
+        printf '%s' "$MA_TOKEN"
+        return 0
+    fi
+    local entries="$MA_HA_CONFIG/.storage/core.config_entries"
+    [ -f "$entries" ] || return 1
+    python3 - "$entries" <<'PY' 2>/dev/null
+import json
+import sys
+from pathlib import Path
+
+entries = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["data"]["entries"]
+print(next((e["data"]["token"] for e in entries if e["domain"] == "music_assistant"), ""))
+PY
+}
+
+# Echo the raw JSON reply of one MA command (empty when the API is unreachable).
+# Usage: ma_api <command> [json-args]
+ma_api() {
+    local command="$1" args="${2:-{\}}" token body
+    token=$(ma_token) || return 1
+    [ -n "$token" ] || return 1
+    body=$(jq -cn --arg c "$command" --argjson a "$args" '{message_id: 1, command: $c, args: $a}') || return 1
+    curl -s --max-time 5 -H "Authorization: Bearer $token" \
+        -H 'Content-Type: application/json' -d "$body" "$MA_URL/api" 2>/dev/null
+}
 
 # --- Docker image helpers ---
 # Digest comparison shared by the PiBoard collector and maintenance.sh. Multi-arch
