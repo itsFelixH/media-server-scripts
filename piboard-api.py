@@ -6,7 +6,7 @@ Runs on the host, accepts POST requests to trigger allowlisted scripts/commands,
 tracks running jobs, and returns status. LAN-only, no auth.
 
 Endpoints:
-    GET  /api/actions/tasks       → list of available tasks with current status
+    GET  /api/actions/tasks       → available tasks + log sources (drives UI buttons)
     POST /api/actions/run/<name>  → trigger a task, returns job ID
     GET  /api/actions/job/<id>    → check job status (running/done/failed + exit code + output)
     GET  /api/actions/jobs        → list all recent jobs (24h history)
@@ -59,6 +59,45 @@ def get_config_value(key):
     except Exception:
         pass
     return ""
+
+def get_config_list(section, field):
+    """Read a YAML list (e.g. services.docker_containers) from config.yml."""
+    items = []
+    try:
+        with open(CONFIG_FILE) as f:
+            in_section = in_field = False
+            for line in f:
+                stripped = line.strip()
+                if not line.startswith(" ") and stripped.endswith(":"):
+                    in_section = stripped[:-1] == section
+                    in_field = False
+                    continue
+                if not in_section:
+                    continue
+                if stripped.startswith(f"{field}:"):
+                    in_field = True
+                    continue
+                if in_field:
+                    if stripped.startswith("- "):
+                        items.append(stripped[2:].strip())
+                    elif stripped and not stripped.startswith("#"):
+                        in_field = False
+    except Exception:
+        pass
+    return items
+
+# Containers whose compose project does not live at ~/docker/<container>
+# (None = no own compose project, e.g. shipped inside a parent stack)
+COMPOSE_DIR_OVERRIDES = {
+    "homeboard": "~/git/homeboard",
+    "homeassistant": "~/docker/homeassistant",
+    "matter-server": "~/docker/homeassistant",
+    "otbr": "~/docker/homeassistant",
+    "floppy-redis": None,
+}
+
+# Single source of truth for monitored containers (services.docker_containers)
+DOCKER_CONTAINERS = get_config_list("services", "docker_containers")
 
 PLEX_URL = get_config_value("plex.url") or "http://localhost:32400"
 PLEX_TOKEN = get_config_value("plex.token")
@@ -142,6 +181,13 @@ ALLOWED_TASKS = {
         "script": "plex-vs-arrs.sh",
         "args": ["--quiet"],
         "description": "Compare Plex vs ARRs",
+        "category": "script",
+    },
+    "fix-umtk-overlays": {
+        "type": "script",
+        "script": "fix-umtk-overlays.sh",
+        "args": ["--quiet"],
+        "description": "Fix empty UMTK overlay placeholders",
         "category": "script",
     },
 
@@ -230,6 +276,27 @@ ALLOWED_TASKS = {
         "description": "Restart OpenThread Border Router",
         "category": "docker",
     },
+    "restart-homeboard": {
+        "type": "command",
+        "command": "docker compose restart",
+        "cwd": "~/git/homeboard",
+        "description": "Restart Homeboard",
+        "category": "docker",
+    },
+    "restart-calendar-bot": {
+        "type": "command",
+        "command": "docker compose restart",
+        "cwd": "calendar-bot",
+        "description": "Restart Calendar Bot",
+        "category": "docker",
+    },
+    "restart-isponsorblocktv": {
+        "type": "command",
+        "command": "docker compose restart",
+        "cwd": "isponsorblocktv",
+        "description": "Restart iSponsorBlockTV",
+        "category": "docker",
+    },
 
     # --- Docker: update (pull + recreate) ---
     "update-kometa": {
@@ -293,6 +360,34 @@ ALLOWED_TASKS = {
         "command": "docker compose pull otbr && docker compose up -d otbr",
         "cwd": "homeassistant",
         "description": "Update OpenThread Border Router",
+        "category": "docker",
+    },
+    "update-homeboard": {
+        "type": "command",
+        "command": "docker compose pull && docker compose up -d",
+        "cwd": "~/git/homeboard",
+        "description": "Update Homeboard",
+        "category": "docker",
+    },
+    "update-calendar-bot": {
+        "type": "command",
+        "command": "docker compose pull && docker compose up -d",
+        "cwd": "calendar-bot",
+        "description": "Update Calendar Bot",
+        "category": "docker",
+    },
+    "update-isponsorblocktv": {
+        "type": "command",
+        "command": "docker compose pull && docker compose up -d",
+        "cwd": "isponsorblocktv",
+        "description": "Update iSponsorBlockTV",
+        "category": "docker",
+    },
+    "update-bazarr": {
+        "type": "command",
+        "command": "docker compose pull && docker compose up -d",
+        "cwd": "bazarr",
+        "description": "Update Bazarr",
         "category": "docker",
     },
 
@@ -448,11 +543,7 @@ ALLOWED_TASKS = {
     # --- Update all containers ---
     "update-all": {
         "type": "command",
-        "command": (
-            'for d in kometa umtk imagemaid floppy piboard aura homeassistant; do '
-            'cd ~/docker/$d && docker compose pull && docker compose up -d; '
-            'done'
-        ),
+        "command": None,  # built dynamically from services.docker_containers
         "cwd": None,
         "description": "Update all containers",
         "category": "docker",
@@ -464,7 +555,7 @@ ALLOWED_TASKS = {
 LOGGABLE_CONTAINERS = [
     "kometa", "umtk", "imagemaid", "floppy", "piboard", "floppy-redis",
     "radarr", "sonarr", "bazarr", "aura", "homeboard", "calendar-bot",
-    "homeassistant", "matter-server", "otbr"
+    "homeassistant", "matter-server", "otbr", "isponsorblocktv"
 ]
 
 # Log file sources (non-docker)
@@ -484,6 +575,7 @@ LOG_FILE_SOURCES = {
     "episode-gaps": None,
     "archive-reports": None,
     "plex-vs-arrs": None,
+    "fix-umtk-overlays": None,
     "media-analyzer": None,
 }
 
@@ -504,11 +596,35 @@ def resolve_log_path(name):
     return None
 
 
+def build_update_all_command():
+    """Build pull+recreate steps for every monitored container.
+
+    Compose directories come from services.docker_containers in config.yml, so a
+    newly registered service is covered without touching this file. Containers that
+    share a compose project (Smart Home stack, Floppy Redis) are deduplicated.
+    """
+    dirs = []
+    for container in DOCKER_CONTAINERS:
+        compose_dir = COMPOSE_DIR_OVERRIDES.get(container, f"~/docker/{container}")
+        if compose_dir is None or compose_dir in dirs:
+            continue
+        dirs.append(compose_dir)
+    if not dirs:
+        return "echo 'services.docker_containers is empty in config.yml' && exit 1"
+    return " ; ".join(
+        f"cd {compose_dir} && docker compose pull && docker compose up -d"
+        for compose_dir in dirs
+    )
+
+
 def resolve_command(name, task):
     """Resolve dynamic commands (e.g. Plex commands that need the token)."""
     cmd = task.get("command")
     if cmd is not None:
         return cmd
+    # Build the "update all" loop from the monitored container list
+    if name == "update-all":
+        return build_update_all_command()
     # Build Plex commands with token from config
     if name == "plex-clean":
         return (
@@ -539,6 +655,7 @@ TASK_LOG_SOURCES = {
     "episode-gaps": "episode-gaps",
     "archive-reports": "archive-reports",
     "plex-vs-arrs": "plex-vs-arrs",
+    "fix-umtk-overlays": "fix-umtk-overlays",
     "kometa-run": "kometa",
     "kometa-run-movies": "kometa",
     "kometa-run-tv": "kometa",
@@ -623,7 +740,12 @@ def run_task(job_id, name, task):
         command_str = resolve_command(name, task)
         cmd = ["bash", "-c", command_str]
         cwd_name = task.get("cwd")
-        cwd = str(DOCKER_DIR / cwd_name) if cwd_name else str(Path.home())
+        if cwd_name:
+            # Absolute or ~-relative paths win over the ~/docker/<name> convention
+            cwd_path = Path(cwd_name).expanduser()
+            cwd = str(cwd_path if cwd_path.is_absolute() else DOCKER_DIR / cwd_name)
+        else:
+            cwd = str(Path.home())
 
     try:
         proc = subprocess.Popen(
@@ -937,7 +1059,10 @@ class APIHandler(BaseHTTPRequestHandler):
                     "running": is_running,
                     "confirm": task.get("confirm", False),
                 })
-            self.send_json(200, {"tasks": task_list})
+            self.send_json(200, {
+                "tasks": task_list,
+                "log_sources": sorted(set(LOGGABLE_CONTAINERS) | set(LOG_FILE_SOURCES)),
+            })
             return
 
         # Job status
