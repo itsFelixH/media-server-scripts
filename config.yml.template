@@ -69,10 +69,9 @@ server:
 
 services:
   plex: plexmediaserver               # systemd service name
-  arr:                                # systemd services to monitor
-    - radarr
-    - sonarr
-    - bazarr
+  arr:                                # systemd services to monitor (host-level, not Docker)
+    - tailscaled
+    - smbd
   docker_containers:                  # Docker containers to monitor/restart
     - kometa
     - umtk
