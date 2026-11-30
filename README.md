@@ -99,7 +99,7 @@ Monitors system resources and service health. Runs silently, logs output, and se
 
 #### Checks performed
 
-- **Services**: Plex (`plexmediaserver`), Kometa, UMTK, ImageMaid, Floppy, PiBoard, Radarr, Sonarr, Bazarr, AURA
+- **Services**: Plex (`plexmediaserver`), Kometa, UMTK, ImageMaid, Floppy, PiBoard, Radarr, Sonarr, Bazarr, AURA, smart-home stack (Home Assistant, Matter Server, OpenThread Border Router, Music Assistant)
 - **APIs**: Plex, Radarr, Sonarr, Bazarr, UMTK, Home Assistant (`:8123`), Matter Server (`:5580`), Music Assistant (`:8095`)
 - **Disk**: Mount check (`/mnt/Media`), disk usage percentage
 - **Hardware**: CPU temperature (Raspberry Pi `vcgencmd` or `/sys/class/thermal/`), RAM usage
