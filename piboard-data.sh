@@ -203,7 +203,9 @@ if [ -n "$_ma_info" ] && echo "$_ma_info" | jq -e '.server_version' >/dev/null 2
                 | {name: (.default_name // .domain), domain: .domain, status: .status, error: (.last_error // null)}
             ],
             player_providers: [
-                $providers[] | select(.enabled and .type == "player") | . as $pp
+                # sendspin is the ephemeral browser player of the MA web UI tab, not a
+                # wired-up ecosystem — it would flip the footer on every page load.
+                $providers[] | select(.enabled and .type == "player" and .domain != "sendspin") | . as $pp
                 | select([$plist[].provider] | index($pp.domain))
                 | {name: ($pp.default_name // $pp.domain), domain: $pp.domain, status: $pp.status}
             ],
