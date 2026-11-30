@@ -4,7 +4,7 @@
 # Output: ~/docker/piboard/data/system-status.json
 #
 # Caching strategy:
-#   Fast (every run):   memory, cpu temp, uptime, network
+#   Fast (every run):   memory, cpu temp, uptime, network, Music Assistant
 #   Medium (5 min):     root disk, services, containers, last runs, plex info
 #   Slow (1 hour):      library stats, audit, resolution/codec breakdown
 #   Daily:              media disk, growth CSV, genre/decade, content (upcoming/recent)
@@ -121,6 +121,103 @@ mountpoint -q "$(dirname "$MOVIES_DIR")" 2>/dev/null && media_mount_ok="true"
 # DNS resolution status
 dns_resolve_ok="false"
 getent hosts api.themoviedb.org >/dev/null 2>&1 && dns_resolve_ok="true" 
+
+# ===== MUSIC ASSISTANT (every run — now playing changes fast) =====
+
+music_json='{"available": false}'
+_ma_info=$(curl -s -m 3 "$MA_URL/info" 2>/dev/null)
+if [ -n "$_ma_info" ] && echo "$_ma_info" | jq -e '.server_version' >/dev/null 2>&1; then
+    _ma_players=$(ma_api players/all 2>/dev/null)
+    _ma_queues=$(ma_api player_queues/all 2>/dev/null)
+    _ma_providers=$(ma_api config/providers 2>/dev/null)
+    echo "$_ma_players" | jq -e 'type == "array"' >/dev/null 2>&1 || _ma_players='[]'
+    echo "$_ma_queues" | jq -e 'type == "array"' >/dev/null 2>&1 || _ma_queues='[]'
+    echo "$_ma_providers" | jq -e 'type == "array"' >/dev/null 2>&1 || _ma_providers='[]'
+
+    # Queue elapsed_time is authoritative: Sonos keeps players/all elapsed_time at
+    # ~0, and the queue adds elapsed_time_last_updated so progress can be derived.
+    # When playback comes from a native Sonos source the queue stays idle and no
+    # position is known — the card then shows the track without a progress bar.
+    music_json=$(jq -n \
+        --argjson info "$_ma_info" \
+        --argjson players "$_ma_players" \
+        --argjson queues "$_ma_queues" \
+        --argjson providers "$_ma_providers" '
+        ([ $players[] as $p
+            | ($queues | map(select(.queue_id == $p.player_id)) | .[0] // {}) as $q
+            | ($q.state // "idle") as $qs
+            | (((if ($qs == "playing" or $qs == "paused") then $q.current_item.duration
+                  else $p.current_media.duration end) // 0) | floor) as $dur
+            | (($q.elapsed_time // 0) | floor) as $base
+            | {
+                id: $p.player_id,
+                name: $p.name,
+                provider: ($p.provider // ""),
+                available: ($p.available // false),
+                powered: ($p.powered // false),
+                state: ($p.playback_state // "idle"),
+                volume: ($p.volume_level // 0),
+                muted: ($p.volume_muted // false),
+                source: ($p.active_source // null),
+                title: ($p.current_media.title // $q.current_item.name // null),
+                artist: ($p.current_media.artist // null),
+                album: ($p.current_media.album // null),
+                image: ($p.current_media.image_url // null),
+                media_type: ($p.current_media.media_type // null),
+                queue_state: $qs,
+                elapsed: (if $qs == "playing" then
+                              $base + ((now - ($q.elapsed_time_last_updated // now)) | if . > 0 then . else 0 end)
+                          elif $qs == "paused" then $base else 0 end),
+                duration: $dur
+              }
+          ]) as $plist
+        | {
+            available: true,
+            version: ($info.server_version // ""),
+            name: ($info.name // "Music Assistant"),
+            url: ($info.base_url // ""),
+            players: $plist,
+            now_playing: (
+                ($plist | map(select(.title != null))) as $candidates
+                | (($candidates | map(select(.state == "playing")) | .[0]) // $candidates[0])
+                | if . == null then null else {
+                    player: .name,
+                    player_id: .id,
+                    state: .state,
+                    title: .title,
+                    artist: .artist,
+                    album: .album,
+                    image: .image,
+                    media_type: .media_type,
+                    source: .source,
+                    media_type: .media_type,
+                    queue_state: .queue_state,
+                    elapsed: .elapsed,
+                    duration: .duration,
+                    volume: .volume
+                  } end),
+            sources: [
+                $providers[]
+                | select(.enabled and .type == "music"
+                         and .domain != "builtin" and .domain != "ambient_sounds")
+                | {name: (.default_name // .domain), domain: .domain, status: .status, error: (.last_error // null)}
+            ],
+            player_providers: [
+                $providers[] | select(.enabled and .type == "player") | . as $pp
+                | select([$plist[].provider] | index($pp.domain))
+                | {name: ($pp.default_name // $pp.domain), domain: $pp.domain, status: $pp.status}
+            ],
+            airplay_receiver: (
+                $providers | map(select(.domain == "airplay_receiver")) | .[0] // null
+                | if . == null then null else {enabled: (.enabled // false), status: (.status // "unknown")} end
+            ),
+            errors: [
+                $providers[]
+                | select(.enabled and (((.last_error // "") | length) > 0 or (.status // "") != "loaded"))
+                | "\(.default_name // .domain): \(.last_error // .status)"
+            ]
+        }')
+fi
 
 # ===== MEDIUM DATA (every 5 minutes) =====
 
@@ -773,6 +870,7 @@ jq -n \
     --arg ts_status "${ts_status:-off}" \
     --argjson disk_growth "$growth_json" \
     --argjson plex "$plex_json" \
+    --argjson music "$music_json" \
     --argjson kometa_status "$kometa_status_json" \
     --argjson kometa_history "$kometa_history_json" \
     --argjson updates "$updates_json" \
@@ -837,6 +935,7 @@ jq -n \
             thread_usb: $thread_usb_ok
         },
         plex: $plex,
+        music: $music,
         kometa_status: $kometa_status,
         kometa_history: $kometa_history,
         updates: $updates,
