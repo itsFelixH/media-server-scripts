@@ -177,7 +177,7 @@ update_containers() {
     for container in "${DOCKER_CONTAINERS[@]}"; do
         local compose_dir="$HOME/docker/$container"
         case "$container" in
-            matter-server|otbr) compose_dir="$HOME/docker/homeassistant" ;;
+            matter-server|otbr|music-assistant) compose_dir="$HOME/docker/homeassistant" ;;
             floppy-redis) compose_dir="$HOME/docker/floppy" ;;
             homeboard) compose_dir="$HOME/git/homeboard" ;;
         esac
