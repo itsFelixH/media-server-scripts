@@ -184,7 +184,7 @@ if cache_stale "$SERVICES_CACHE" 300; then
         _add_lr "Aura" "$_t"
     }
     # Script-based last runs (from log directories)
-    for _sname in healthcheck backup archive-reports maintenance library-catalog metadata-audit encode-queue storage-report media-analyzer episode-gaps plex-vs-arrs; do
+    for _sname in healthcheck backup archive-reports maintenance library-catalog metadata-audit encode-queue storage-report episode-gaps plex-vs-arrs fix-umtk-overlays; do
         _sl=$(ls -t "$LOG_DIR/$_sname"/${_sname}_*.log 2>/dev/null | head -1)
         [ -n "$_sl" ] && {
             _t=$(stat -c '%Y' "$_sl")
@@ -198,7 +198,7 @@ if cache_stale "$SERVICES_CACHE" 300; then
                 metadata-audit) _add_lr "Metadata Audit" "$_t" ;;
                 encode-queue) _add_lr "Encode Queue" "$_t" ;;
                 storage-report) _add_lr "Storage Report" "$_t" ;;
-                media-analyzer) _add_lr "Media Analyzer" "$_t" ;;
+                fix-umtk-overlays) _add_lr "UMTK Overlay Fix" "$_t" ;;
                 episode-gaps) _add_lr "Episode Gaps" "$_t" ;;
                 plex-vs-arrs) _add_lr "Plex vs ARRs" "$_t" ;;
             esac
@@ -608,6 +608,7 @@ if cache_stale "$SCHED_CACHE" 300; then
             *archive-reports.sh*) _task_name="Archive Reports"; _desc="Archives changed reports to /mnt/Media/reports/" ;;
             *episode-gaps.sh*)   _task_name="Episode Gaps"; _desc="Finds TV shows with missing episodes vs TMDB" ;;
             *plex-vs-arrs.sh*)   _task_name="Plex vs ARRs"; _desc="Compares Plex library against Radarr and Sonarr" ;;
+            *fix-umtk-overlays.sh*) _task_name="UMTK Overlay Fix"; _desc="Rewrites empty UMTK overlay placeholders so Kometa can load them" ;;
             *piboard-data.sh*)   continue ;; # Skip self — runs every minute, not interesting
             *)                   continue ;; # Skip unrecognized entries
         esac
