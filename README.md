@@ -101,6 +101,7 @@ Monitors system resources and service health. Runs silently, logs output, and se
 
 - **Services**: Plex (`plexmediaserver`), Kometa, UMTK, ImageMaid, Floppy, PiBoard, Radarr, Sonarr, Bazarr, AURA, smart-home stack (Home Assistant, Matter Server, OpenThread Border Router, Music Assistant)
 - **APIs**: Plex, Radarr, Sonarr, Bazarr, UMTK, Home Assistant (`:8123`), Matter Server (`:5580`), Music Assistant (`:8095`)
+- **Music Assistant**: container + web UI, plus `/info` (master-server status/version) and the JSON-RPC API (`config/providers`) — a broken Tidal login, Sonos provider or AirPlay receiver reports as a warning even while the UI stays up. The player count is *logged only*, because a Sonos speaker in standby legitimately disappears from `players/all`
 - **Disk**: Mount check (`/mnt/Media`), disk usage percentage
 - **Hardware**: CPU temperature (Raspberry Pi `vcgencmd` or `/sys/class/thermal/`), RAM usage
 - **Network**: Internet connectivity ping
@@ -119,6 +120,8 @@ Monitors system resources and service health. Runs silently, logs output, and se
 <summary><strong>piboard-data.sh</strong> — collect PiBoard status metrics</summary>
 
 Collects system statistics, docker container status, service health, network metrics, and script last-run info every minute for the PiBoard dashboard.
+
+It also publishes a `music` block for the PiBoard Music Assistant card (now playing, players, volume, sources, provider errors). The MA API is queried every run via `ma_api` from `config.sh`; queue progress is derived from `elapsed_time` + `elapsed_time_last_updated` because Sonos keeps `players/all` `elapsed_time` at ~0.
 
 #### Output
 
