@@ -76,6 +76,8 @@ services:
     - kometa
     - umtk
     - imagemaid
+    # Containers of the Smart Home stack share ~/docker/homeassistant
+    - music-assistant
 
 
 ################################################################################
