@@ -369,11 +369,42 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^matter-server$"; then
     fi
 fi
 
-# Check Music Assistant web UI (if container is running)
+# Check Music Assistant (if container is running)
+# The web UI can stay up while a provider (Tidal, Sonos, AirPlay Receiver …) is
+# broken, so probe the API too: /info reports the master server state and
+# config/providers carries a per-provider status + last_error.
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^music-assistant$"; then
-    ma_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "http://localhost:8095/" 2>/dev/null)
+    ma_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "$MA_URL/" 2>/dev/null)
     if [ "$ma_http" != "200" ]; then
-        WARNINGS+=("Music Assistant not responding at http://localhost:8095 (HTTP $ma_http)")
+        ISSUES+=("Music Assistant not responding at $MA_URL (HTTP $ma_http)")
+    else
+        ma_info=$(curl -s --max-time 5 "$MA_URL/info" 2>/dev/null)
+        ma_status=$(echo "$ma_info" | jq -r '.status // empty' 2>/dev/null)
+        ma_version=$(echo "$ma_info" | jq -r '.server_version // empty' 2>/dev/null)
+        if [ -z "$ma_status" ]; then
+            ISSUES+=("Music Assistant has no /info payload at $MA_URL (master server not ready)")
+        elif [ "$ma_status" != "running" ]; then
+            ISSUES+=("Music Assistant reports status '$ma_status' (expected running)")
+        fi
+
+        ma_providers=$(ma_api config/providers 2>/dev/null)
+        if echo "$ma_providers" | jq -e 'type == "array"' >/dev/null 2>&1; then
+            ma_broken=$(echo "$ma_providers" | jq -r '
+                [ .[] | select(.enabled and (((.last_error // "") | length) > 0 or (.status // "") != "loaded"))
+                  | "\(.default_name // .domain) [\(.status // "unknown")]"
+                    + (if ((.last_error // "") | length) > 0 then ": \(.last_error)" else "" end) ]
+                | join("; ")' 2>/dev/null)
+            [ -n "$ma_broken" ] && WARNINGS+=("Music Assistant provider warning: $ma_broken")
+
+            # Log-only heartbeat: a speaker in standby legitimately disappears from
+            # players/all, so the player count must never raise a warning.
+            ma_players=$(ma_api players/all 2>/dev/null)
+            ma_player_info=$(echo "$ma_players" | jq -r '
+                if type == "array" then
+                    "\(length) player(s) known, \([.[] | select(.available)] | length) online"
+                else "players unknown" end' 2>/dev/null)
+            echo "[$(date +%Y-%m-%d\ %H:%M)] MUSIC: Music Assistant v${ma_version:-?} — ${ma_player_info:-no player data}" >> "$LOG_FILE"
+        fi
     fi
 fi
 
