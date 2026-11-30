@@ -101,7 +101,7 @@ for container in "${DOCKER_CONTAINERS[@]}"; do
         # Attempt auto-restart via compose
         compose_dir="$HOME/docker/$container"
         case "$container" in
-            matter-server|otbr) compose_dir="$HOME/docker/homeassistant" ;;
+            matter-server|otbr|music-assistant) compose_dir="$HOME/docker/homeassistant" ;;
             floppy-redis) compose_dir="$HOME/docker/floppy" ;;
             homeboard) compose_dir="$HOME/git/homeboard" ;;
         esac
@@ -366,6 +366,14 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^matter-server$"; then
     matter_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "http://localhost:5580/" 2>/dev/null)
     if [ "$matter_http" != "200" ] && [ "$matter_http" != "404" ] && [ "$matter_http" != "400" ]; then
         WARNINGS+=("Matter Server not responding at http://localhost:5580 (HTTP $matter_http)")
+    fi
+fi
+
+# Check Music Assistant web UI (if container is running)
+if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^music-assistant$"; then
+    ma_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "http://localhost:8095/" 2>/dev/null)
+    if [ "$ma_http" != "200" ]; then
+        WARNINGS+=("Music Assistant not responding at http://localhost:8095 (HTTP $ma_http)")
     fi
 fi
 
