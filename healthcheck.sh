@@ -54,6 +54,8 @@ SCRIPT_NAME="healthcheck.sh"
 
 # Check systemd services
 for service in "$PLEX_SERVICE" "${ARR_SERVICES[@]}"; do
+    # tailscaled has dedicated auto-start/auto-reconnect handling below
+    [[ "$service" == "tailscaled" ]] && continue
     if ! systemctl is-active --quiet "$service" 2>/dev/null; then
         ISSUES+=("Service $service is down")
         [[ "$service" == "$PLEX_SERVICE" ]] && PLEX_DOWN=true
