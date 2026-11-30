@@ -149,6 +149,9 @@ if [ -n "$_ma_info" ] && echo "$_ma_info" | jq -e '.server_version' >/dev/null 2
             | (((if ($qs == "playing" or $qs == "paused") then $q.current_item.duration
                   else $p.current_media.duration end) // 0) | floor) as $dur
             | (($q.elapsed_time // 0) | floor) as $base
+            # active_source is a source id: for the MA queue it is the player id,
+            # which reads as "RINCON_…" — resolve it through source_list instead.
+            | (($p.source_list // []) | map(select(.id == ($p.active_source // ""))) | .[0].name) as $src_name
             | {
                 id: $p.player_id,
                 name: $p.name,
@@ -158,7 +161,7 @@ if [ -n "$_ma_info" ] && echo "$_ma_info" | jq -e '.server_version' >/dev/null 2
                 state: ($p.playback_state // "idle"),
                 volume: ($p.volume_level // 0),
                 muted: ($p.volume_muted // false),
-                source: ($p.active_source // null),
+                source: ($src_name // $p.active_source // null),
                 title: ($p.current_media.title // $q.current_item.name // null),
                 artist: ($p.current_media.artist // null),
                 album: ($p.current_media.album // null),
