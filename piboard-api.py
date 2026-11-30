@@ -92,6 +92,7 @@ COMPOSE_DIR_OVERRIDES = {
     "homeboard": "~/git/homeboard",
     "homeassistant": "~/docker/homeassistant",
     "matter-server": "~/docker/homeassistant",
+    "music-assistant": "~/docker/homeassistant",
     "otbr": "~/docker/homeassistant",
     "floppy-redis": None,
 }
@@ -276,6 +277,13 @@ ALLOWED_TASKS = {
         "description": "Restart OpenThread Border Router",
         "category": "docker",
     },
+    "restart-music-assistant": {
+        "type": "command",
+        "command": "docker compose restart music-assistant",
+        "cwd": "homeassistant",
+        "description": "Restart Music Assistant",
+        "category": "docker",
+    },
     "restart-homeboard": {
         "type": "command",
         "command": "docker compose restart",
@@ -360,6 +368,13 @@ ALLOWED_TASKS = {
         "command": "docker compose pull otbr && docker compose up -d otbr",
         "cwd": "homeassistant",
         "description": "Update OpenThread Border Router",
+        "category": "docker",
+    },
+    "update-music-assistant": {
+        "type": "command",
+        "command": "docker compose pull music-assistant && docker compose up -d music-assistant",
+        "cwd": "homeassistant",
+        "description": "Update Music Assistant",
         "category": "docker",
     },
     "update-homeboard": {
@@ -555,7 +570,7 @@ ALLOWED_TASKS = {
 LOGGABLE_CONTAINERS = [
     "kometa", "umtk", "imagemaid", "floppy", "piboard", "floppy-redis",
     "radarr", "sonarr", "bazarr", "aura", "homeboard", "calendar-bot",
-    "homeassistant", "matter-server", "otbr", "isponsorblocktv"
+    "homeassistant", "matter-server", "music-assistant", "otbr", "isponsorblocktv"
 ]
 
 # Log file sources (non-docker)
