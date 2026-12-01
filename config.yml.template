@@ -81,6 +81,17 @@ services:
   arr:                                # systemd services to monitor (host-level, not Docker)
     - tailscaled
     - smbd
+    - piboard-api                     # systemd --user unit (action API sidecar)
+  # HTTP reachability probes — healthcheck alerts on failures, PiBoard renders the
+  # remote rows in its Services card. One probe per line, pipes as separators:
+  #   name|url|expected codes|severity|gate|origin
+  #   severity: issue (Discord error) | warning
+  #   gate:     container:<name> (only probe while it runs) | always
+  #   origin:   local | remote (remote = another host, shown as a service row)
+  http_probes:
+    - bazarr|http://localhost:6767/|200,302|issue|container:bazarr|local
+    - umtk|http://localhost:2120/|200,302|warning|container:umtk|local
+    - adguardhome|http://lumos/|200,302|warning|always|remote
   docker_containers:                  # Docker containers to monitor/restart
     - kometa
     - umtk
