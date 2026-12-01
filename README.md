@@ -121,8 +121,6 @@ Monitors system resources and service health. Runs silently, logs output, and se
 
 Collects system statistics, docker container status, service health, network metrics, and script last-run info every minute for the PiBoard dashboard.
 
-It also publishes a `music` block for the PiBoard Music Assistant card (now playing, players, volume, sources, provider errors). The MA API is queried every run via `ma_api` from `config.sh`; queue progress is derived from `elapsed_time` + `elapsed_time_last_updated` because Sonos keeps `players/all` `elapsed_time` at ~0.
-
 #### Output
 
 - Output JSON: `~/docker/piboard/data/system-status.json`
