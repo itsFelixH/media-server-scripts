@@ -106,7 +106,10 @@ Monitors system resources and service health. Runs silently, logs output, and se
 - **Disk health (SMART)**: `smartctl -j -H -A -d sat /dev/sda` — overall pass/fail, temperature (`THRESH_SMART_TEMP_WARN`), reallocated sectors and pending sectors. The external USB HDD has no redundancy, so SMART is the only early warning before data loss. `smartctl` ships in `/usr/sbin`, which is **not** on cron's minimal `PATH`, so `config.sh` exports an extended `PATH` (otherwise the whole SMART block plus its `command -v smartctl` guard silently no-ops under cron while passing in an SSH session)
 - **Hardware**: CPU temperature (Raspberry Pi `vcgencmd` or `/sys/class/thermal/`), RAM usage
 - **Network**: Internet connectivity ping
-- **Containers**: running/health state with auto-restart, plus restarts *since the previous check* (baseline in `logs/healthcheck/.container-restart-counts`) so a single past crash loop does not warn forever. A down container is restarted through compose using the project directory and service name from its own `com.docker.compose.*` labels (convention fallback: `~/docker/<container>`), so multi-container stacks (NetBird control plane, smart-home stack, Floppy Redis) and stacks outside `~/docker` (`~/git/homeboard`) need no hardcoded name mapping. `edge` (the Caddy ingress) and the three NetBird containers carry **no Docker healthcheck** of their own, so for them the running state plus the ingress probes are the only signal
+- **LAN DNS resolver**: `dig @<dns_resolver> <dns_test_name>` must return the expected A record
+  (`dns_expect`) — an HTTP probe of the AdGuard UI on `lumos` stays green while the resolver on port
+  53 is dead, and the wildcard CNAME lingers after a per-host rewrite is lost
+- **Containers**: running/health state with auto-restart, plus restarts *since the previous check* (baseline in `logs/healthcheck/.container-restart-counts`) so a single past crash loop does not warn forever. A down container is restarted through compose using the project directory and service name from its own `com.docker.compose.*` labels (convention fallback: `~/docker/<container>`), so multi-container stacks (NetBird control plane, smart-home stack, Floppy Redis) and stacks outside `~/docker` (`~/git/homeboard`) need no hardcoded name mapping. `edge` (the Caddy ingress), `homeboard` and the three NetBird containers carry **no Docker healthcheck** of their own, so for them the running state plus the ingress probes are the only signal
 - **Scheduled tasks**: recency of every cron-driven script and container-internal schedule — a task that has never logged or overran its window (`THRESH_TASK_STALE_MIN`, ~26 h) is reported instead of failing silently
 - **PiBoard data heartbeat**: `system-status.json` freshness (`THRESH_PIBOARD_DATA_STALE_MIN`); a stale collector is re-run once on the spot before it is reported
 - **Backup verification**: archive age (`THRESH_BACKUP_MAX_AGE_DAYS`), size drift (`THRESH_BACKUP_SIZE_DRIFT_PCT`) and a *content* manifest — the ZIP integrity check alone once stayed green while the Floppy database was missing entirely
@@ -193,7 +196,8 @@ content before reporting success. Keeps the last 5 backups.
 - `~/kometa/config/` (plus `scripts/config.yml`)
 - `~/UMTK/config/`
 - `~/ImageMaid/config/`
-- `~/docker/` (compose files + service configs, including PiBoard, Calendar Bot)
+- `~/docker/` (compose files + service configs, including PiBoard, Calendar Bot, and the `edge` ingress
+  routing table `Caddyfile` — a bind mount, so no Docker volume backup can ever contain it)
 - `~/.config/systemd/user/`
 - Home Assistant / Matter / Thread configuration
 - `crontab` and `AURA/aura.db`
@@ -385,8 +389,8 @@ Menu-driven interface for running [Kometa](https://github.com/Kometa-Team/Kometa
 # Episode gaps (Sundays 03:00)
 0 3 * * 0 bash ~/kometa/scripts/episode-gaps.sh --quiet
 
-# Scheduled maintenance (Mondays 03:00)
-0 3 * * 1 bash ~/kometa/scripts/maintenance.sh --scheduled
+# Scheduled maintenance (Mondays 06:00)
+0 6 * * 1 bash ~/kometa/scripts/maintenance.sh --scheduled
 
 # Encode queue (1st of month 04:00)
 0 4 1 * * bash ~/kometa/scripts/encode-queue.sh --quiet
@@ -397,8 +401,8 @@ Menu-driven interface for running [Kometa](https://github.com/Kometa-Team/Kometa
 # Archive reports (daily 05:30)
 30 5 * * * bash ~/kometa/scripts/archive-reports.sh --quiet
 
-# Optional / Manual: Plex vs ARRs comparison
-# 30 2 * * 0 bash ~/kometa/scripts/plex-vs-arrs.sh --quiet
+# Plex vs ARRs comparison (Sundays 02:30)
+30 2 * * 0 bash ~/kometa/scripts/plex-vs-arrs.sh --quiet
 ```
 
 The Docker-based services have their own internal schedules:
@@ -455,6 +459,21 @@ services:
 | `severity` | `issue` / `warning` | `issue` = failure (Discord + red card), `warning` = yellow only |
 | `gate` | `container:<name>` / `always` | Skipped while that container is stopped, because the container check already reports it |
 | `origin` | `local` / `remote` | `remote` probes never raise a hard failure, so an offline laptop cannot page you |
+
+### `services.dns_resolver`
+
+The LAN resolver (AdGuard Home on `lumos`) is probed on port 53, not just through its web UI:
+
+```yaml
+services:
+  dns_resolver: 192.168.178.59        # empty = check skipped
+  dns_test_name: piboard.felix-ho.de  # name only the rewrites answer
+  dns_expect: 192.168.178.60          # empty = any A record accepted
+```
+
+A missing A record, or an A record that is not `dns_expect`, is reported as a warning. The second
+condition catches the real-world degradation: a lost per-host rewrite is not an error, it falls
+through the public `*` CNAME to the WAN IP, where Traefik answers `403`.
 
 ### Thresholds (`config.sh` defaults)
 
