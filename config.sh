@@ -38,6 +38,11 @@ fi
 
 CONFIG_FILE="$SCRIPTS_DIR/config.yml"
 
+# cron runs with a minimal PATH (/usr/bin:/bin). System tools such as smartctl,
+# hdparm and smartd live in /usr/sbin, so a `command -v smartctl` guard would
+# silently disable the SMART checks under cron while passing in an SSH session.
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+
 if [ ! -f "$CONFIG_FILE" ]; then
     echo "ERROR: Shared config not found: $CONFIG_FILE" >&2
     exit 1
