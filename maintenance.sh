@@ -175,28 +175,30 @@ update_containers() {
     local failed=0
 
     for container in "${DOCKER_CONTAINERS[@]}"; do
-        local compose_dir="$HOME/docker/$container"
-        case "$container" in
-            matter-server|otbr|music-assistant) compose_dir="$HOME/docker/homeassistant" ;;
-            floppy-redis) compose_dir="$HOME/docker/floppy" ;;
-            homeboard) compose_dir="$HOME/git/homeboard" ;;
-        esac
+        # Project dir and service name come from the container's compose labels, so
+        # multi-container stacks (NetBird: netbird-dashboard runs as service
+        # "dashboard") and stacks outside ~/docker/<container> need no mapping.
+        local compose_dir compose_service
+        compose_dir=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container" 2>/dev/null)
+        compose_service=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$container" 2>/dev/null)
+        [ -n "$compose_dir" ] || compose_dir="$HOME/docker/$container"
+        [ -n "$compose_service" ] || compose_service="$container"
         if [ -f "$compose_dir/docker-compose.yml" ]; then
             echo "Updating $container..."
             local image
             image=$(docker inspect --format='{{.Config.Image}}' "$container" 2>/dev/null)
-            if cd "$compose_dir" && docker compose pull "$container" 2>&1 | grep -q "Downloaded newer image\|Pull complete"; then
-                docker compose up -d "$container"
+            if cd "$compose_dir" && docker compose pull "$compose_service" 2>&1 | grep -q "Downloaded newer image\|Pull complete"; then
+                docker compose up -d "$compose_service"
                 # `up -d` does not reliably recreate a container whose image was just
                 # pulled (piboard kept running its old nginx image), so verify the
                 # container is on the tag's image and force it when it is not.
                 if [ "$(container_update_available "$container" "$image")" = true ]; then
-                    docker compose up -d --force-recreate --no-deps "$container" >/dev/null 2>&1
+                    docker compose up -d --force-recreate --no-deps "$compose_service" >/dev/null 2>&1
                 fi
                 echo "[✓] $container updated and restarted"
                 ((updated++))
             else
-                docker compose up -d "$container" >/dev/null 2>&1
+                docker compose up -d "$compose_service" >/dev/null 2>&1
                 echo "[=] $container already up to date"
             fi
         else
