@@ -16,7 +16,8 @@
 #               UMTK_CONFIG_DIR, UMTK_LOGS_DIR, UMTK_OUTPUT_DIR, IMAGEMAID_CONFIG_DIR,
 #               COMPOSE_FILES (array)
 #   Services:   PLEX_SERVICE, ARR_SERVICES (array), DOCKER_CONTAINERS (array),
-#               SERVICES_HTTP_PROBES (array of "name|url|codes|severity|gate|origin")
+#               SERVICES_HTTP_PROBES (array of "name|url|codes|severity|gate|origin"),
+#               DNS_RESOLVER, DNS_TEST_NAME, DNS_EXPECT
 #   Thresholds: THRESH_DISK_ROOT_WARN, THRESH_DISK_ROOT_CRITICAL, THRESH_DISK_MEDIA_WARN,
 #               THRESH_DISK_MEDIA_CRITICAL, THRESH_MEMORY_CRITICAL, THRESH_TEMP_CRITICAL,
 #               THRESH_TEMP_WARN, THRESH_SMART_TEMP_WARN, THRESH_CONTAINER_RESTART_WARN,
@@ -159,6 +160,12 @@ mapfile -t DOCKER_CONTAINERS < <(_cfg_list services docker_containers)
 # HTTP probes: "name|url|expected codes|severity|gate|origin"
 #   severity = issue|warning, gate = container:<name>|always, origin = local|remote
 mapfile -t SERVICES_HTTP_PROBES < <(_cfg_list services http_probes)
+
+# LAN DNS resolver, queried directly on :53 — an HTTP probe of the AdGuard UI
+# passes while the resolver listener itself is dead
+DNS_RESOLVER="$(_cfg services.dns_resolver)"
+DNS_TEST_NAME="$(_cfg services.dns_test_name "piboard.felix-ho.de")"
+DNS_EXPECT="$(_cfg services.dns_expect)"
 
 # Thresholds (hardcoded — sensible defaults for most systems)
 THRESH_DISK_ROOT_WARN=80
