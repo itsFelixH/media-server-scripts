@@ -127,16 +127,18 @@ fi
 RESTARTED=()
 for container in "${DOCKER_CONTAINERS[@]}"; do
     if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${container}$"; then
-        # Attempt auto-restart via compose
-        compose_dir="$HOME/docker/$container"
-        case "$container" in
-            matter-server|otbr|music-assistant) compose_dir="$HOME/docker/homeassistant" ;;
-            floppy-redis) compose_dir="$HOME/docker/floppy" ;;
-            homeboard) compose_dir="$HOME/git/homeboard" ;;
-        esac
+        # Attempt auto-restart via compose. Project dir and service name are read
+        # from the container's own compose labels, so multi-container stacks
+        # (NetBird, Smart Home, Floppy Redis) and stacks whose directory differs
+        # from the container name (homeboard) need no per-container mapping here.
+        compose_dir=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container" 2>/dev/null)
+        compose_service=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$container" 2>/dev/null)
+        # Containers created outside compose carry no labels — fall back to convention
+        [ -n "$compose_dir" ] || compose_dir="$HOME/docker/$container"
+        [ -n "$compose_service" ] || compose_service="$container"
         if [ -f "$compose_dir/docker-compose.yml" ]; then
             echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RESTART: attempting $container" >> "$LOG_FILE"
-            docker compose -f "$compose_dir/docker-compose.yml" up -d "$container" >/dev/null 2>&1
+            docker compose -f "$compose_dir/docker-compose.yml" up -d "$compose_service" >/dev/null 2>&1
             RESTARTED+=("$container")
         fi
     fi
