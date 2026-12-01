@@ -76,15 +76,38 @@ net_internet_ms=""
 [ -n "$net_gateway" ] && ping -c1 -W2 "$net_gateway" >/dev/null 2>&1 && net_gateway_ok="true"
 net_internet_ms=$(ping -c1 -W3 8.8.8.8 2>/dev/null | grep -oP 'time=\K[0-9.]+' || echo "")
 
-# Tailscale status
-ts_ip=""
-ts_status="off"
-if systemctl is-active --quiet tailscaled 2>/dev/null; then
-    ts_ip=$(tailscale ip -4 2>/dev/null || echo "")
-    if [ -n "$ts_ip" ]; then
-        ts_status="connected"
+# The agent answers status queries on a root-only socket, so a run as the
+# unprivileged cron user returns an empty state; use passwordless sudo for reads.
+NB_SUDO=""
+if [ "$(id -u)" -ne 0 ] && sudo -n true >/dev/null 2>&1; then
+    NB_SUDO="sudo -n"
+fi
+
+# NetBird status (self-hosted mesh VPN, replaces Tailscale)
+# netbirdIp is reported as "100.x.y.z/16" — strip the prefix length for links.
+nb_ip=""
+nb_status="off"
+nb_mgmt="false"
+nb_peers=0
+nb_peers_connected=0
+if command -v netbird >/dev/null 2>&1 && systemctl is-active --quiet netbird 2>/dev/null; then
+    nb_json=$(timeout 5 $NB_SUDO netbird status --json 2>/dev/null || echo "")
+    if [ -n "$nb_json" ]; then
+        # Keys are camelCase in current agents, PascalCase in older releases
+        nb_ip=$(jq -r '(.netbirdIp // .NetbirdIP // "") | split("/")[0]' <<<"$nb_json" 2>/dev/null || echo "")
+        nb_mgmt=$(jq -r 'if ((.management.connected // .Management.Connected) == true) then "true" else "false" end' <<<"$nb_json" 2>/dev/null || echo "false")
+        nb_peers=$(jq -r '(.peers.total // .Peers.Total // 0)' <<<"$nb_json" 2>/dev/null || echo 0)
+        nb_peers_connected=$(jq -r '(.peers.connected // .Peers.Connected // 0)' <<<"$nb_json" 2>/dev/null || echo 0)
     else
-        ts_status="stopped"
+        # Fall back to the human-readable status output (agent < 0.28)
+        nb_status_raw=$(timeout 5 $NB_SUDO netbird status 2>/dev/null || echo "")
+        nb_ip=$(awk -F': ' '/NetBird IP/ {print $2}' <<<"$nb_status_raw" | cut -d/ -f1)
+        grep -q 'Management: Connected' <<<"$nb_status_raw" && nb_mgmt="true"
+    fi
+    if [ "$nb_mgmt" = "true" ]; then
+        nb_status="connected"
+    else
+        nb_status="stopped"
     fi
 fi
 
@@ -832,8 +855,11 @@ jq -n \
     --arg net_gateway "${net_gateway:-}" \
     --argjson net_gateway_ok "$net_gateway_ok" \
     --arg net_internet_ms "${net_internet_ms:-}" \
-    --arg ts_ip "${ts_ip:-}" \
-    --arg ts_status "${ts_status:-off}" \
+    --arg nb_ip "${nb_ip:-}" \
+    --arg nb_status "${nb_status:-off}" \
+    --argjson nb_mgmt "${nb_mgmt:-false}" \
+    --argjson nb_peers "${nb_peers:-0}" \
+    --argjson nb_peers_connected "${nb_peers_connected:-0}" \
     --argjson disk_growth "$growth_json" \
     --argjson plex "$plex_json" \
     --argjson kometa_status "$kometa_status_json" \
@@ -887,7 +913,7 @@ jq -n \
         backup: $backup,
         last_runs: $last_runs,
         library: $library,
-        network: { ip: $net_ip, gateway: $net_gateway, gateway_ok: $net_gateway_ok, internet_ms: $net_internet_ms, tailscale: { ip: $ts_ip, status: $ts_status } },
+        network: { ip: $net_ip, gateway: $net_gateway, gateway_ok: $net_gateway_ok, internet_ms: $net_internet_ms, netbird: { ip: $nb_ip, status: $nb_status, management: $nb_mgmt, peers: $nb_peers, peers_connected: $nb_peers_connected } },
         disk_growth: $disk_growth,
         health_telemetry: {
             throttled: $hw_throttled,
