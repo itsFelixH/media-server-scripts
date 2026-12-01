@@ -65,31 +65,49 @@ service_is_active() {
 }
 
 for service in "$PLEX_SERVICE" "${ARR_SERVICES[@]}"; do
-    # tailscaled has dedicated auto-start/auto-reconnect handling below
-    [[ "$service" == "tailscaled" ]] && continue
+    # netbird has dedicated auto-start/auto-reconnect handling below
+    [[ "$service" == "netbird" ]] && continue
     if ! service_is_active "$service"; then
         ISSUES+=("Service $service is down")
         [[ "$service" == "$PLEX_SERVICE" ]] && PLEX_DOWN=true
     fi
 done
 
-# Check Tailscale (remote access VPN & auto-reconnect)
-if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
-    echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-START: tailscaled inactive, starting service" >> "$LOG_FILE"
-    sudo systemctl start tailscaled 2>/dev/null
+# NetBird healthy = service active AND management connection up
+# The agent answers status queries on a root-only socket, so a run as the
+# unprivileged cron user returns an empty state; use passwordless sudo for reads.
+NB_SUDO=""
+if [ "$(id -u)" -ne 0 ] && sudo -n true >/dev/null 2>&1; then
+    NB_SUDO="sudo -n"
+fi
+
+netbird_connected() {
+    command -v netbird >/dev/null 2>&1 || return 1
+    local out
+    out=$(timeout 10 $NB_SUDO netbird status --json 2>/dev/null) || return 1
+    [ -n "$out" ] || return 1
+    [ "$(jq -r 'if ((.management.connected // .Management.Connected) == true) then "yes" else "no" end' <<<"$out" 2>/dev/null)" = "yes" ]
+}
+
+# Check NetBird (remote access mesh VPN & auto-reconnect)
+if ! command -v netbird >/dev/null 2>&1; then
+    WARNINGS+=("NetBird agent not installed — remote access unavailable (https://pkgs.netbird.io/install.sh)")
+elif ! systemctl is-active --quiet netbird 2>/dev/null; then
+    echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-START: netbird inactive, starting service" >> "$LOG_FILE"
+    sudo systemctl start netbird 2>/dev/null
     sleep 2
-    if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
-        WARNINGS+=("Tailscale (tailscaled) is not running — remote access unavailable")
+    if ! systemctl is-active --quiet netbird 2>/dev/null; then
+        WARNINGS+=("NetBird (netbird) is not running — remote access unavailable")
     fi
-elif ! tailscale status >/dev/null 2>&1; then
-    echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RECONNECT: tailscale stalled, restarting service" >> "$LOG_FILE"
-    sudo systemctl restart tailscaled 2>/dev/null
-    sleep 3
-    if ! tailscale status >/dev/null 2>&1; then
-        WARNINGS+=("Tailscale is running but not connected (may need re-auth: sudo tailscale up)")
+elif ! netbird_connected; then
+    echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RECONNECT: netbird not connected, restarting service" >> "$LOG_FILE"
+    sudo systemctl restart netbird 2>/dev/null
+    sleep 5
+    if ! netbird_connected; then
+        WARNINGS+=("NetBird is running but not connected (may need re-auth: sudo netbird up)")
     else
-        echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RECONNECT: tailscale recovered successfully" >> "$LOG_FILE"
-        WARNINGS+=("Tailscale connection was stalled and was auto-reconnected")
+        echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RECONNECT: netbird recovered successfully" >> "$LOG_FILE"
+        WARNINGS+=("NetBird connection was stalled and was auto-reconnected")
     fi
 fi
 
