@@ -191,6 +191,15 @@ ALLOWED_TASKS = {
         "description": "Fix empty UMTK overlay placeholders",
         "category": "script",
     },
+    "media-analyzer": {
+        "type": "script",
+        "script": "media-analyzer.sh",
+        # "large" is the size-threshold scan (default 5 GB, TV library) — bounded
+        # enough for a one-click run; no Discord spam from an on-demand analysis.
+        "args": ["--quiet", "--no-discord", "large"],
+        "description": "Find oversized media files",
+        "category": "script",
+    },
 
     # --- Docker: restart containers ---
     "restart-kometa": {
