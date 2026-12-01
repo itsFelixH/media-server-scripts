@@ -58,6 +58,7 @@ tools:
     - ~/docker/umtk/docker-compose.yml
     - ~/docker/imagemaid/docker-compose.yml
     - ~/docker/netbird/docker-compose.yml
+    - ~/docker/edge/docker-compose.yml  # ingress — backup.sh picks up its Caddyfile too
 
 # Where scripts write their output
 output:
@@ -79,6 +80,9 @@ server:
 
 services:
   plex: plexmediaserver               # systemd service name
+  dns_resolver: 192.168.178.59        # LAN DNS resolver queried on :53 (empty = skip)
+  dns_test_name: piboard.felix-ho.de  # Name only that resolver's rewrites answer
+  dns_expect: 192.168.178.60          # IP the rewrite must return (empty = any A)
   arr:                                # systemd services to monitor (host-level, not Docker)
     - netbird                         # mesh VPN agent (self-hosted control plane)
     - smbd
