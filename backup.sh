@@ -18,8 +18,12 @@ Config Backup — Backs up all critical configuration files and databases.
 
 Usage: backup.sh [options]
 
-Backs up Kometa, UMTK, ImageMaid, AURA, Floppy, and Docker compose files
-with atomic SQLite online backups to <backups>/<hostname>-backup-YYYYMMDD.zip
+Backs up Kometa, UMTK, ImageMaid, AURA, Floppy (PostgreSQL dump), and Docker
+compose files with atomic SQLite online backups to
+<backups>/<hostname>-backup-YYYYMMDD.zip
+
+Every archive is checked against a required-artifact manifest and a status
+report is written to <backups>/.last-backup.json (read by healthcheck + PiBoard).
 
 Options:
   -h, --help        Show this help message
@@ -215,32 +219,148 @@ if [ -d "$AURA_CONFIG_DIR" ]; then
 fi
 
 # --- Floppy database ---
-FLOPPY_DB="$HOME/docker/floppy/data/db.sqlite3"
+# Floppy migrated from SQLite to PostgreSQL on 2026-11-27. The bundled image runs
+# PostgreSQL 18 on a private unix socket (/run/floppy-pg) with no TCP listener, so
+# pg_dump has to run inside the container. `pg_dump -Fc` produces a consistent
+# logical dump while the app is live — copying pgdata/ would capture torn pages.
+FLOPPY_DIR="$HOME/docker/floppy"
+FLOPPY_DUMP_BYTES=0
+FLOPPY_DUMP_STATUS="not collected"
+if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx floppy; then
+    mkdir -p "$TEMP_DIR/docker/floppy"
+    echo "Collecting Floppy PostgreSQL dump..."
+    if timeout 300 docker exec floppy pg_dump -h /run/floppy-pg -U floppy -d floppy \
+            -Fc -Z6 > "$TEMP_DIR/docker/floppy/floppy.dump" 2>"$TEMP_DIR/.floppy-pg-dump.err"; then
+        FLOPPY_DUMP_BYTES=$(stat -c %s "$TEMP_DIR/docker/floppy/floppy.dump" 2>/dev/null || echo 0)
+        if [ "${FLOPPY_DUMP_BYTES:-0}" -lt 1048576 ]; then
+            # A healthy database is ~20 MB; a few KB means the dump failed silently.
+            FLOPPY_DUMP_STATUS="suspiciously small (${FLOPPY_DUMP_BYTES} bytes)"
+            echo "  [!] Floppy dump is suspiciously small (${FLOPPY_DUMP_BYTES} bytes)"
+        else
+            FLOPPY_DUMP_STATUS="ok"
+            echo "  [✓] Floppy PostgreSQL dump created ($(du -h "$TEMP_DIR/docker/floppy/floppy.dump" | cut -f1))"
+        fi
+    else
+        FLOPPY_DUMP_STATUS="pg_dump failed"
+        echo "  [✗] Floppy PostgreSQL dump FAILED: $(head -1 "$TEMP_DIR/.floppy-pg-dump.err" 2>/dev/null)"
+        rm -f "$TEMP_DIR/docker/floppy/floppy.dump"
+    fi
+    rm -f "$TEMP_DIR/.floppy-pg-dump.err"
+
+    # Floppy data dir top level files (DB secret + integrity files), logs excluded
+    if [ -d "$FLOPPY_DIR/data" ]; then
+        mkdir -p "$TEMP_DIR/docker/floppy/data"
+        find "$FLOPPY_DIR/data" -maxdepth 1 -type f \
+            -exec cp {} "$TEMP_DIR/docker/floppy/data/" \; 2>/dev/null
+    fi
+fi
+
+# --- Floppy SQLite database (pre-2026-11-27 installs only) ---
+FLOPPY_DB="$FLOPPY_DIR/data/db.sqlite3"
 if [ -f "$FLOPPY_DB" ]; then
     mkdir -p "$TEMP_DIR/docker/floppy"
-    backup_sqlite_db "$FLOPPY_DB" "$TEMP_DIR/docker/floppy/db.sqlite3" "Floppy"
+    backup_sqlite_db "$FLOPPY_DB" "$TEMP_DIR/docker/floppy/db.sqlite3" "Floppy (legacy SQLite)"
 fi
 
 echo
 
 # Create main config backup zip
 echo "Creating archive..."
+ARCHIVE_VALID=false
+FILE_COUNT=0
+SIZE_BYTES=0
+PREV_SIZE_BYTES=0
+MISSING_ARTIFACTS=()
 if cd "$TEMP_DIR" && zip -rq "$BACKUP_FILE" . ; then
     SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
+    SIZE_BYTES=$(stat -c %s "$BACKUP_FILE" 2>/dev/null || echo 0)
     echo "[✓] Backup created: $BACKUP_FILE ($SIZE)"
 
     # Verify backup integrity
     if unzip -tq "$BACKUP_FILE" >/dev/null 2>&1; then
+        ARCHIVE_VALID=true
         FILE_COUNT=$(unzip -l "$BACKUP_FILE" 2>/dev/null | tail -1 | awk '{print $2}')
         echo "[✓] Verified: $FILE_COUNT files, archive is valid"
     else
         echo "[✗] Verification FAILED — archive may be corrupt"
         discord_notify "warning" "⚠️ Backup Warning" "Archive created ($SIZE) but verification failed."
     fi
+
+    # Verify the archive *contents*, not just its ZIP structure: a structurally
+    # valid archive can still be missing a whole database. That is exactly how the
+    # Floppy database stayed unbacked-up between the 2026-11-27 PostgreSQL
+    # migration and 2026-12-01 while every run reported "Verified".
+    ARCHIVE_ENTRIES=$(unzip -Z1 "$BACKUP_FILE" 2>/dev/null)
+    for required_artifact in \
+        "kometa/config/config.yml" \
+        "kometa/scripts/config.yml" \
+        "crontab.txt" \
+        "docker/aura/config/AURA.db"
+    do
+        grep -qx "$required_artifact" <<< "$ARCHIVE_ENTRIES" || MISSING_ARTIFACTS+=("$required_artifact")
+    done
+    # Floppy: PostgreSQL dump or (legacy) SQLite DB — at least one must be present
+    if ! grep -qE '^docker/floppy/(floppy\.dump|db\.sqlite3)$' <<< "$ARCHIVE_ENTRIES"; then
+        MISSING_ARTIFACTS+=("docker/floppy/floppy.dump")
+    fi
+
+    if [ ${#MISSING_ARTIFACTS[@]} -gt 0 ]; then
+        echo "[✗] Manifest check FAILED — missing: ${MISSING_ARTIFACTS[*]}"
+        discord_notify "error" "❌ Backup Incomplete" \
+            "Archive is valid but misses required artifacts: ${MISSING_ARTIFACTS[*]}"
+    else
+        echo "[✓] Manifest check passed (5 required artifacts present)"
+    fi
+
+    # Size sanity: a sudden shrink means data silently dropped out of the archive
+    PREV_ARCHIVE=$(ls -t "$BACKUP_DIR/${SERVER_HOSTNAME}-backup-"*.zip 2>/dev/null | grep -vxF "$BACKUP_FILE" | head -1)
+    [ -n "$PREV_ARCHIVE" ] && PREV_SIZE_BYTES=$(stat -c %s "$PREV_ARCHIVE" 2>/dev/null || echo 0)
+    if [ "${PREV_SIZE_BYTES:-0}" -gt 0 ]; then
+        size_delta_pct=$(( (SIZE_BYTES - PREV_SIZE_BYTES) * 100 / PREV_SIZE_BYTES ))
+        if [ "$size_delta_pct" -lt "-$THRESH_BACKUP_SIZE_DRIFT_PCT" ]; then
+            echo "[!] Archive shrank ${size_delta_pct#-}% vs. the previous backup"
+            discord_notify "warning" "⚠️ Backup Shrank" \
+                "New archive is ${size_delta_pct#-}% smaller than the previous one ($SIZE vs. $(du -h "$PREV_ARCHIVE" | cut -f1)). Verify expected artifacts."
+        fi
+    fi
 else
     echo "[✗] Backup failed (zip error)"
     discord_notify "error" "❌ Backup Failed" "zip command failed. Check disk space and permissions."
     exit 1
+fi
+
+# --- Machine-readable status (consumed by healthcheck.sh and PiBoard) ---
+STATUS_FILE="$BACKUP_DIR/.last-backup.json"
+if jq -n \
+    --arg ts "$(date -Iseconds)" \
+    --arg host "$SERVER_HOSTNAME" \
+    --arg archive "$(basename "$BACKUP_FILE")" \
+    --argjson size_bytes "${SIZE_BYTES:-0}" \
+    --argjson files "${FILE_COUNT:-0}" \
+    --argjson duration_s "$(( $(date +%s) - START_TIME ))" \
+    --argjson floppy_dump_bytes "${FLOPPY_DUMP_BYTES:-0}" \
+    --arg floppy_dump "$FLOPPY_DUMP_STATUS" \
+    --argjson archive_valid "$ARCHIVE_VALID" \
+    --argjson prev_size_bytes "${PREV_SIZE_BYTES:-0}" \
+    --argjson missing "$(printf '%s\n' "${MISSING_ARTIFACTS[@]}" | jq -R . | jq -s 'map(select(length > 0))')" \
+    '{
+        timestamp: $ts,
+        hostname: $host,
+        archive: $archive,
+        size_bytes: $size_bytes,
+        files: $files,
+        duration_s: $duration_s,
+        floppy_dump_bytes: $floppy_dump_bytes,
+        floppy_dump_status: $floppy_dump,
+        archive_valid: $archive_valid,
+        previous_size_bytes: $prev_size_bytes,
+        missing_artifacts: $missing,
+        ok: ($archive_valid and (($missing | length) == 0))
+    }' > "$STATUS_FILE.tmp" 2>/dev/null; then
+    mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+else
+    rm -f "$STATUS_FILE.tmp"
+    echo "[!] Could not write status file $STATUS_FILE"
 fi
 
 # --- Cleanup old backups ---
@@ -260,4 +380,4 @@ echo "Archive: $BACKUP_FILE ($SIZE)"
 echo "Log: $LOG_FILE"
 
 # Discord notification
-discord_notify "success" "💾 Backup Complete" "$SIZE · $FILE_COUNT files"
+discord_notify "success" "💾 Backup Complete" "$SIZE · $FILE_COUNT files · Floppy dump: $FLOPPY_DUMP_STATUS"
