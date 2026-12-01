@@ -105,6 +105,32 @@ backup_sqlite_db() {
     cp "$src_db" "$dst_db" 2>/dev/null
 }
 
+# Helper: copy a SQLite database out of a running container
+# The NetBird image ships no sqlite3 binary and its volume directory under
+# /var/lib/docker/volumes is root-only, so the file is copied through the Docker API.
+backup_container_sqlite() {
+    local container="$1"
+    local src="$2"
+    local dst="$3"
+    local label="$4"
+
+    command -v docker &>/dev/null || return 0
+    mkdir -p "$(dirname "$dst")"
+    docker cp "$container:$src" "$dst" 2>/dev/null || return 0
+    # Preserve an accompanying write-ahead log / shared-memory file if present
+    docker cp "$container:$src-wal" "$dst-wal" 2>/dev/null
+    docker cp "$container:$src-shm" "$dst-shm" 2>/dev/null
+
+    local sz check
+    sz=$(du -h "$dst" 2>/dev/null | cut -f1)
+    check=$(sqlite3 "$dst" 'PRAGMA quick_check;' 2>/dev/null | head -1)
+    if [ "$check" = "ok" ]; then
+        echo "  [✓] $label copied from $container ($sz, integrity ok)"
+    else
+        echo "  [!] $label copied from $container ($sz) but quick_check returned '${check:-error}'"
+    fi
+}
+
 ####### MAIN #######
 START_TIME=$(date +%s)
 echo "=== Config & Database Backup ==="
@@ -265,15 +291,16 @@ fi
 # --- NetBird control plane (management store + embedded IdP + server config) ---
 # store.db holds peers, groups, policies, networks/routes and setup keys; idp.db
 # holds the embedded-IdP accounts (admin password hash, MFA enrollment). Losing
-# either means re-enrolling every peer, so both are backed up online.
+# either means re-enrolling every peer, so both are captured on every run.
 # The multi-megabyte GeoIP/GeoNames caches in the same volume are intentionally skipped.
 NETBIRD_DIR="${NETBIRD_DIR:-$HOME/docker/netbird}"
-NETBIRD_VOLUME_DIR="${NETBIRD_VOLUME_DIR:-/var/lib/docker/volumes/netbird_netbird_data/_data}"
+NETBIRD_CONTAINER="${NETBIRD_CONTAINER:-netbird-server}"
 NETBIRD_BACKED_UP=false
-if [ -d "$NETBIRD_VOLUME_DIR" ]; then
-    mkdir -p "$TEMP_DIR/docker/netbird"
-    backup_sqlite_db "$NETBIRD_VOLUME_DIR/store.db" "$TEMP_DIR/docker/netbird/store.db" "NetBird management store"
-    backup_sqlite_db "$NETBIRD_VOLUME_DIR/idp.db" "$TEMP_DIR/docker/netbird/idp.db" "NetBird embedded IdP"
+if command -v docker &>/dev/null && docker inspect "$NETBIRD_CONTAINER" &>/dev/null; then
+    backup_container_sqlite "$NETBIRD_CONTAINER" "/var/lib/netbird/store.db" \
+        "$TEMP_DIR/docker/netbird/store.db" "NetBird management store"
+    backup_container_sqlite "$NETBIRD_CONTAINER" "/var/lib/netbird/idp.db" \
+        "$TEMP_DIR/docker/netbird/idp.db" "NetBird embedded IdP"
     if [ -f "$NETBIRD_DIR/config.yaml" ]; then
         cp "$NETBIRD_DIR/config.yaml" "$TEMP_DIR/docker/netbird/config.yaml" 2>/dev/null \
             && echo "  [✓] NetBird server config copied"
