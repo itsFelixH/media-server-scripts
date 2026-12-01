@@ -13,6 +13,11 @@
 SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPTS_DIR/config.sh"
 
+# cron has no session bus: without these, `systemctl --user` cannot see user
+# units such as piboard-api.service and every one of them looks inactive
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+
 # Prevent concurrent runs
 exec 200>/tmp/piboard-data.lock
 flock -n 200 || exit 0
@@ -138,11 +143,13 @@ if cache_stale "$SERVICES_CACHE" 300; then
     for svc in "$PLEX_SERVICE" "${ARR_SERVICES[@]}"; do
         svc="${svc//$'\r'/}"
         [ -z "$svc" ] && continue
-        status=$(systemctl is-active "$svc" 2>/dev/null || echo "inactive")
+        status=$(systemctl is-active "$svc" 2>/dev/null || true)
         if [ "$status" != "active" ] && \
            [ "$(systemctl --user show -p LoadState --value "$svc" 2>/dev/null)" = "loaded" ]; then
-            status=$(systemctl --user is-active "$svc" 2>/dev/null || echo "inactive")
+            status=$(systemctl --user is-active "$svc" 2>/dev/null || true)
         fi
+        status="${status%%$'\n'*}"
+        [ -n "$status" ] || status="inactive"
         _svc_json=$(echo "$_svc_json" | jq --arg n "$svc" --arg s "$status" '. + [{"name":$n,"status":$s}]')
     done
 
