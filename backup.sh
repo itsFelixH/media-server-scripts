@@ -189,6 +189,18 @@ for compose_path in "${COMPOSE_FILES[@]}"; do
     fi
 done
 
+# --- Caddy ingress config ---
+# The routing table is a bind-mounted file in the same directory as the compose
+# file, so it never lands in a Docker volume and would vanish with the host.
+EDGE_DIR="$HOME/docker/edge"
+if [ -f "$EDGE_DIR/Caddyfile" ]; then
+    echo "Collecting Caddy ingress config..."
+    mkdir -p "$TEMP_DIR/docker/edge"
+    cp "$EDGE_DIR/Caddyfile" "$TEMP_DIR/docker/edge/" 2>/dev/null
+    [ -f "$EDGE_DIR/patch-adguard-rewrites.py" ] && \
+        cp "$EDGE_DIR/patch-adguard-rewrites.py" "$TEMP_DIR/docker/edge/" 2>/dev/null
+fi
+
 # --- PiBoard site files ---
 PIBOARD_DIR="$HOME/docker/piboard"
 if [ -d "$PIBOARD_DIR/site" ]; then
@@ -341,6 +353,7 @@ if cd "$TEMP_DIR" && zip -rq "$BACKUP_FILE" . ; then
         "kometa/config/config.yml" \
         "kometa/scripts/config.yml" \
         "crontab.txt" \
+        "docker/edge/Caddyfile" \
         "docker/aura/config/AURA.db"
     do
         grep -qx "$required_artifact" <<< "$ARCHIVE_ENTRIES" || MISSING_ARTIFACTS+=("$required_artifact")
