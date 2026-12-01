@@ -15,10 +15,14 @@
 #               REPORTS_DIR, MOVIES_DIR, TV_DIR, BACKUP_DIR,
 #               UMTK_CONFIG_DIR, UMTK_LOGS_DIR, UMTK_OUTPUT_DIR, IMAGEMAID_CONFIG_DIR,
 #               COMPOSE_FILES (array)
-#   Services:   PLEX_SERVICE, ARR_SERVICES (array), DOCKER_CONTAINERS (array)
-#   Thresholds: THRESH_DISK_ROOT_WARN, THRESH_DISK_ROOT_CRITICAL, THRESH_DISK_MEDIA_CRITICAL,
-#               THRESH_MEMORY_CRITICAL, THRESH_TEMP_CRITICAL, THRESH_TEMP_WARN,
-#               THRESH_CONTAINER_RESTART_WARN, THRESH_TASK_STALE_MIN
+#   Services:   PLEX_SERVICE, ARR_SERVICES (array), DOCKER_CONTAINERS (array),
+#               SERVICES_HTTP_PROBES (array of "name|url|codes|severity|gate|origin")
+#   Thresholds: THRESH_DISK_ROOT_WARN, THRESH_DISK_ROOT_CRITICAL, THRESH_DISK_MEDIA_WARN,
+#               THRESH_DISK_MEDIA_CRITICAL, THRESH_MEMORY_CRITICAL, THRESH_TEMP_CRITICAL,
+#               THRESH_TEMP_WARN, THRESH_SMART_TEMP_WARN, THRESH_CONTAINER_RESTART_WARN,
+#               THRESH_TASK_STALE_MIN, THRESH_BACKUP_MAX_AGE_DAYS,
+#               THRESH_BACKUP_SIZE_DRIFT_PCT, THRESH_PIBOARD_DATA_STALE_MIN,
+#               THRESH_RENAG_HOURS
 #   Retention:  RETENTION_DAYS (+ aliases: RETENTION_LOGS_DAYS, RETENTION_BACKUPS_DAYS,
 #               RETENTION_UMTK_LOGS_DAYS)
 #   Notify:     NOTIFY_ON_SUCCESS, NOTIFY_ON_FAILURE, FOOTER_PREFIX
@@ -89,7 +93,7 @@ _cfg_list() {
         $0 ~ "^" section { in_section=1; next }
         in_section && /^[a-z_]/ { in_section=0 }
         in_section && $0 ~ "^  " subsection { in_subsection=1; next }
-        in_subsection && /^    - / { sub(/^[[:space:]]*- /, ""); print; next }
+        in_subsection && /^    - / { sub(/^[[:space:]]*- /, ""); sub(/[[:space:]]+#.*$/, ""); print; next }
         in_subsection && /^  [a-z_]/ { in_subsection=0 }
         in_subsection && /^[a-z_]/ { in_subsection=0; in_section=0 }
     ' "$CONFIG_FILE"
@@ -147,16 +151,25 @@ COMPOSE_FILES=("${COMPOSE_FILES[@]/#\~/$HOME}")
 PLEX_SERVICE="$(_cfg services.plex "plexmediaserver")"
 mapfile -t ARR_SERVICES < <(_cfg_list services arr)
 mapfile -t DOCKER_CONTAINERS < <(_cfg_list services docker_containers)
+# HTTP probes: "name|url|expected codes|severity|gate|origin"
+#   severity = issue|warning, gate = container:<name>|always, origin = local|remote
+mapfile -t SERVICES_HTTP_PROBES < <(_cfg_list services http_probes)
 
 # Thresholds (hardcoded — sensible defaults for most systems)
 THRESH_DISK_ROOT_WARN=80
 THRESH_DISK_ROOT_CRITICAL=90
+THRESH_DISK_MEDIA_WARN=85             # media drive warning tier (critical below)
 THRESH_DISK_MEDIA_CRITICAL=95
 THRESH_MEMORY_CRITICAL=95
 THRESH_TEMP_CRITICAL=80
 THRESH_TEMP_WARN=70
+THRESH_SMART_TEMP_WARN=55             # HDD/SSD SMART temperature (°C)
 THRESH_CONTAINER_RESTART_WARN=3
 THRESH_TASK_STALE_MIN=1560            # ~26h — alert if scheduled task hasn't run
+THRESH_BACKUP_MAX_AGE_DAYS=8          # weekly backup + 1 day grace
+THRESH_BACKUP_SIZE_DRIFT_PCT=40       # shrink vs. the previous archive that is suspicious
+THRESH_PIBOARD_DATA_STALE_MIN=15      # dashboard collector heartbeat (runs every minute)
+THRESH_RENAG_HOURS=6                  # re-alert an unchanged issue after N hours
 
 # Retention (single config value, applied uniformly)
 RETENTION_DAYS="$(_cfg retention_days 30)"
