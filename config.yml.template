@@ -57,6 +57,7 @@ tools:
     - ~/docker/kometa/docker-compose.yml
     - ~/docker/umtk/docker-compose.yml
     - ~/docker/imagemaid/docker-compose.yml
+    - ~/docker/netbird/docker-compose.yml
 
 # Where scripts write their output
 output:
@@ -79,7 +80,7 @@ server:
 services:
   plex: plexmediaserver               # systemd service name
   arr:                                # systemd services to monitor (host-level, not Docker)
-    - netbird
+    - netbird                         # mesh VPN agent (self-hosted control plane)
     - smbd
     - piboard-api                     # systemd --user unit (action API sidecar)
   # HTTP reachability probes — healthcheck alerts on failures, PiBoard renders the
@@ -98,6 +99,11 @@ services:
     - imagemaid
     # Containers of the Smart Home stack share ~/docker/homeassistant
     - music-assistant
+    # Multi-container stacks need no path mapping: restart/update resolve the
+    # compose directory and service name from the container's compose labels
+    - netbird-server
+    - netbird-dashboard
+    - netbird-traefik
 
 
 ################################################################################
