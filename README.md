@@ -205,12 +205,18 @@ content before reporting success. Keeps the last 5 backups.
   (`/run/floppy-pg`). PostgreSQL 18 has no TCP listener, so dumping over the network is impossible;
   copying `pgdata/` would capture torn pages. A dump smaller than 1 MB counts as a failure. Older
   installs still on SQLite fall back to the legacy `floppy.db` copy
+- **NetBird** — `store.db` (peers, groups, policies, networks, setup keys) and `idp.db` (embedded-IdP
+  accounts, password hash, MFA) are copied out of `netbird-server` with `docker cp` and validated with
+  `PRAGMA quick_check`; `~/docker/netbird/config.yaml` rides along, because the DBs are unreadable
+  without its `authSecret`/`encryptionKey`. The volume directory is root-only and the image ships no
+  `sqlite3`, which is why the Docker API is used instead of the host binary
 
 #### Verification
 
 - `unzip -t` archive integrity
 - **Content manifest** — the archive must contain the Kometa config, crontab, `aura.db` and the Floppy
-  PostgreSQL dump; a valid ZIP with a missing database is still a failed backup
+  PostgreSQL dump; a valid ZIP with a missing database is still a failed backup. On hosts that run the
+  NetBird control plane `docker/netbird/store.db` and `docker/netbird/idp.db` are required as well
 - **Size drift** — a drop beyond `THRESH_BACKUP_SIZE_DRIFT_PCT` against the previous archive warns,
   because it usually means a collection directory silently stopped being captured
 
