@@ -94,6 +94,9 @@ services:
     - umtk|http://localhost:2120/|200,302|warning|container:umtk|local
     # A UI served by the internal HTTPS ingress is probed by hostname, not port
     - netbird-dashboard|https://netbird.felix-ho.de/|200,302|warning|container:netbird-traefik|local
+    # End-to-end ingress: Traefik -> edge (Caddy) -> host port, the hop every
+    # https://<service>.felix-ho.de link takes and no port probe can see
+    - ingress|https://piboard.felix-ho.de/|200,302|warning|container:edge|local
     - adguardhome|http://lumos/|200,302|warning|always|remote
   docker_containers:                  # Docker containers to monitor/restart
     - kometa
@@ -106,6 +109,8 @@ services:
     - netbird-server
     - netbird-dashboard
     - netbird-traefik
+    # Internal ingress (Caddy) in front of every *.felix-ho.de hostname
+    - edge
 
 
 ################################################################################
