@@ -79,7 +79,7 @@ server:
 services:
   plex: plexmediaserver               # systemd service name
   arr:                                # systemd services to monitor (host-level, not Docker)
-    - tailscaled
+    - netbird
     - smbd
     - piboard-api                     # systemd --user unit (action API sidecar)
   # HTTP reachability probes — healthcheck alerts on failures, PiBoard renders the
