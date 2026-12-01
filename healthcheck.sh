@@ -53,10 +53,21 @@ PLEX_DOWN=false
 SCRIPT_NAME="healthcheck.sh"
 
 # Check systemd services
+# piboard-api (and friends) live in the user manager, which the system manager
+# knows nothing about, so resolve both scopes before declaring a service down.
+service_is_active() {
+    local unit="$1"
+    systemctl is-active --quiet "$unit" 2>/dev/null && return 0
+    if [ "$(systemctl --user show -p LoadState --value "$unit" 2>/dev/null)" = "loaded" ]; then
+        systemctl --user is-active --quiet "$unit" 2>/dev/null && return 0
+    fi
+    return 1
+}
+
 for service in "$PLEX_SERVICE" "${ARR_SERVICES[@]}"; do
     # tailscaled has dedicated auto-start/auto-reconnect handling below
     [[ "$service" == "tailscaled" ]] && continue
-    if ! systemctl is-active --quiet "$service" 2>/dev/null; then
+    if ! service_is_active "$service"; then
         ISSUES+=("Service $service is down")
         [[ "$service" == "$PLEX_SERVICE" ]] && PLEX_DOWN=true
     fi
@@ -227,9 +238,39 @@ if mountpoint -q "$MEDIA_MOUNT" 2>/dev/null; then
     media_usage=$(df "$MEDIA_MOUNT" | awk 'NR==2 {print $5}' | tr -d '%')
     if [ "$media_usage" -gt "$THRESH_DISK_MEDIA_CRITICAL" ]; then
         ISSUES+=("Media drive at ${media_usage}%")
+    elif [ "$media_usage" -gt "$THRESH_DISK_MEDIA_WARN" ]; then
+        WARNINGS+=("Media drive at ${media_usage}% (${THRESH_DISK_MEDIA_CRITICAL}% critical)")
     fi
 else
     ISSUES+=("Media drive $MEDIA_MOUNT not mounted (auto-mount failed)")
+fi
+
+# Check disk health (SMART). The library lives on a single USB HDD with no RAID
+# and no redundancy; USB bridges need the SAT translation layer, and smartctl
+# requires root — felix has passwordless sudo, so -n never blocks under cron.
+SMART_DEVICE="${SMART_DEVICE:-/dev/sda}"
+if command -v smartctl >/dev/null 2>&1 && [ -b "$SMART_DEVICE" ]; then
+    smart_json=$(sudo -n timeout 10 smartctl -j -H -A -d sat "$SMART_DEVICE" 2>/dev/null)
+    if [ -n "$smart_json" ]; then
+        smart_passed=$(echo "$smart_json" | jq -r '.smart_status.passed // empty' 2>/dev/null)
+        smart_temp=$(echo "$smart_json" | jq -r '.temperature.current // empty' 2>/dev/null)
+        # Attributes 5 (reallocated) and 197 (pending) are the early failure signs
+        smart_reallocated=$(echo "$smart_json" | jq -r '[.ata_smart_attributes.table[]? | select(.id == 5) | .raw.value] | first // 0' 2>/dev/null)
+        smart_pending=$(echo "$smart_json" | jq -r '[.ata_smart_attributes.table[]? | select(.id == 197) | .raw.value] | first // 0' 2>/dev/null)
+
+        if [ "$smart_passed" = "false" ]; then
+            ISSUES+=("Media drive SMART health FAILED ($SMART_DEVICE — replace the disk and restore from backup)")
+        fi
+        if [ "${smart_reallocated:-0}" -gt 0 ] 2>/dev/null; then
+            WARNINGS+=("Media drive has ${smart_reallocated} reallocated sector(s)")
+        fi
+        if [ "${smart_pending:-0}" -gt 0 ] 2>/dev/null; then
+            WARNINGS+=("Media drive has ${smart_pending} pending (unstable) sector(s)")
+        fi
+        if [ -n "$smart_temp" ] && [ "$smart_temp" -gt "$THRESH_SMART_TEMP_WARN" ] 2>/dev/null; then
+            WARNINGS+=("Media drive temperature at ${smart_temp}°C")
+        fi
+    fi
 fi
 
 # Check memory
@@ -329,44 +370,36 @@ if [ -n "$API_KEY_SONARR" ]; then
     fi
 fi
 
-# Check Bazarr web UI (if container is running and not already flagged)
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^bazarr$"; then
-    bazarr_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "http://localhost:6767/" 2>/dev/null)
-    if [ "$bazarr_http" != "200" ] && [ "$bazarr_http" != "302" ]; then
-        ISSUES+=("Bazarr web UI not responding at http://localhost:6767 (HTTP $bazarr_http)")
-    fi
-fi
+# Check HTTP endpoints from config.yml (services.http_probes) instead of hardcoding
+# one block per container. Each entry is "name|url|codes|severity|gate|origin";
+# a container-gated probe is skipped while that container is not running (the
+# container loop above already reports the outage).
+if [ ${#SERVICES_HTTP_PROBES[@]} -gt 0 ]; then
+    running_containers=$(docker ps --format '{{.Names}}' 2>/dev/null)
+    for probe in "${SERVICES_HTTP_PROBES[@]}"; do
+        IFS='|' read -r probe_name probe_url probe_codes probe_level probe_gate _probe_origin <<< "$probe"
+        [ -z "$probe_name" ] && continue
 
-# Check PiBoard dashboard (if container is running)
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^piboard$"; then
-    piboard_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "http://localhost:5051/" 2>/dev/null)
-    if [ "$piboard_http" != "200" ]; then
-        ISSUES+=("PiBoard dashboard not responding at http://localhost:5051 (HTTP $piboard_http)")
-    fi
-fi
+        if [[ "$probe_gate" == container:* ]]; then
+            gate_container="${probe_gate#container:}"
+            grep -qx "$gate_container" <<< "$running_containers" || continue
+        fi
 
-# Check Homeboard dashboard (if container is running)
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^homeboard$"; then
-    homeboard_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "http://localhost:7070/" 2>/dev/null)
-    if [ "$homeboard_http" != "200" ]; then
-        WARNINGS+=("Homeboard dashboard not responding at http://localhost:7070 (HTTP $homeboard_http)")
-    fi
-fi
+        probe_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "$probe_url" 2>/dev/null)
+        probe_ok=false
+        IFS=',' read -r -a accepted_codes <<< "${probe_codes:-200}"
+        for accepted in "${accepted_codes[@]}"; do
+            [ "$probe_code" = "$accepted" ] && probe_ok=true && break
+        done
 
-# Check Home Assistant web UI (if container is running)
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^homeassistant$"; then
-    ha_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "http://localhost:8123/" 2>/dev/null)
-    if [ "$ha_http" != "200" ] && [ "$ha_http" != "302" ]; then
-        ISSUES+=("Home Assistant not responding at http://localhost:8123 (HTTP $ha_http)")
-    fi
-fi
-
-# Check Matter Server WebSocket endpoint (if container is running)
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^matter-server$"; then
-    matter_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "http://localhost:5580/" 2>/dev/null)
-    if [ "$matter_http" != "200" ] && [ "$matter_http" != "404" ] && [ "$matter_http" != "400" ]; then
-        WARNINGS+=("Matter Server not responding at http://localhost:5580 (HTTP $matter_http)")
-    fi
+        if [ "$probe_ok" = false ]; then
+            if [ "$probe_level" = "warning" ]; then
+                WARNINGS+=("$probe_name not responding at $probe_url (HTTP $probe_code)")
+            else
+                ISSUES+=("$probe_name not responding at $probe_url (HTTP $probe_code)")
+            fi
+        fi
+    done
 fi
 
 # Check Music Assistant (if container is running)
@@ -408,11 +441,7 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^music-assistant$"; th
     fi
 fi
 
-# Check AdGuard Home on lumos
-adguard_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 -L "http://lumos/" 2>/dev/null)
-if [ "$adguard_http" != "200" ] && [ "$adguard_http" != "302" ]; then
-    WARNINGS+=("AdGuard Home on lumos not responding at http://lumos (HTTP $adguard_http)")
-fi
+# AdGuard Home on lumos is covered by the services.http_probes loop above
 
 # Check internet connectivity & DNS resolution
 has_internet=true
@@ -500,19 +529,10 @@ else
     WARNINGS+=("Kometa log file not found")
 fi
 
-# Check Floppy container is running
-floppy_status=$(docker inspect --format='{{.State.Status}}' floppy 2>/dev/null || echo "not found")
-if [ "$floppy_status" != "running" ]; then
-    ISSUES+=("Floppy container is not running (status: $floppy_status)")
-fi
+# Floppy (container state + web UI) is covered by the container loop and
+# the services.http_probes loop above.
 
 # Check webhook endpoints are reachable
-# Floppy (local — root URL returns 200 after redirect)
-floppy_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "http://localhost:8000/" 2>/dev/null)
-if [ -z "$floppy_http" ] || [ "${floppy_http:0:1}" = "5" ] || [ "$floppy_http" = "000" ]; then
-    ISSUES+=("Floppy web UI unreachable (HTTP $floppy_http)")
-fi
-
 # Simkl (external — verify API host responds, only if internet is online)
 if [ "$has_internet" = true ]; then
     simkl_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 --retry 1 --retry-delay 1 -L "https://api.simkl.com" 2>/dev/null)
@@ -521,11 +541,109 @@ if [ "$has_internet" = true ]; then
     fi
 fi
 
-# Check AURA (MediUX artwork sync)
-aura_status=$(docker inspect --format='{{.State.Status}}' aura 2>/dev/null || echo "not found")
-if [ "$aura_status" != "running" ]; then
-    ISSUES+=("AURA container is not running (status: $aura_status)")
+# --- Scheduled task recency ---
+# Every cron entry must leave a timestamped log behind; otherwise a silently
+# broken cron line stays invisible until someone notices missing reports.
+WEEKLY_STALE_MIN=$((THRESH_TASK_STALE_MIN * 8))    # weekly jobs get an 8 day window
+MONTHLY_STALE_MIN=$((THRESH_TASK_STALE_MIN * 32))  # monthlies need a full cycle
+while IFS='|' read -r task_dir task_max_age task_label; do
+    [ -z "$task_dir" ] && continue
+    task_log=$(ls -t "$LOG_DIR/$task_dir"/*.log 2>/dev/null | head -1)
+    if [ -z "$task_log" ]; then
+        WARNINGS+=("$task_label has never logged a run (logs/$task_dir is empty)")
+        continue
+    fi
+    task_age_min=$(( ( $(date +%s) - $(stat -c %Y "$task_log" 2>/dev/null || date +%s) ) / 60 ))
+    if [ "$task_age_min" -gt "$task_max_age" ]; then
+        WARNINGS+=("$task_label last ran $((task_age_min / 60))h ago (expected within $((task_max_age / 60))h)")
+    fi
+done <<EOF
+backup|$WEEKLY_STALE_MIN|Weekly backup
+library-catalog|$WEEKLY_STALE_MIN|Library catalog
+metadata-audit|$WEEKLY_STALE_MIN|Metadata audit
+episode-gaps|$WEEKLY_STALE_MIN|Episode gaps report
+plex-vs-arrs|$WEEKLY_STALE_MIN|Plex vs ARRs comparison
+maintenance|$WEEKLY_STALE_MIN|Scheduled maintenance
+archive-reports|$THRESH_TASK_STALE_MIN|Archive reports
+fix-umtk-overlays|$THRESH_TASK_STALE_MIN|UMTK overlay repair
+encode-queue|$MONTHLY_STALE_MIN|Encode queue report
+storage-report|$MONTHLY_STALE_MIN|Storage report
+EOF
+
+# --- PiBoard data collector heartbeat (cron every minute) ---
+PIBOARD_DATA_FILE="$HOME/docker/piboard/data/system-status.json"
+piboard_data_age_min=-1
+if [ -f "$PIBOARD_DATA_FILE" ]; then
+    piboard_data_age_min=$(( ( $(date +%s) - $(stat -c %Y "$PIBOARD_DATA_FILE" 2>/dev/null || echo 0) ) / 60 ))
+fi
+if [ "$piboard_data_age_min" -lt 0 ]; then
+    WARNINGS+=("PiBoard has never produced system-status.json (data collector broken)")
+elif [ "$piboard_data_age_min" -gt "$THRESH_PIBOARD_DATA_STALE_MIN" ]; then
+    # One auto-heal attempt: collector is idempotent and flock-guarded
+    timeout 120 bash "$SCRIPTS_DIR/piboard-data.sh" >/dev/null 2>&1
+    piboard_data_age_min=$(( ( $(date +%s) - $(stat -c %Y "$PIBOARD_DATA_FILE" 2>/dev/null || echo 0) ) / 60 ))
+    if [ "$piboard_data_age_min" -gt "$THRESH_PIBOARD_DATA_STALE_MIN" ]; then
+        WARNINGS+=("PiBoard data collector stalled (dashboard data ${piboard_data_age_min}min old)")
+    else
+        WARNINGS+=("PiBoard data collector had stalled and was refreshed on demand")
+    fi
+fi
+
+# --- Backup freshness & integrity ---
+# The weekly archives are the only copy of the configs and databases, so the
+# contents are verified (not just the ZIP structure) once per new archive.
+latest_backup=$(ls -t "$BACKUP_DIR/${SERVER_HOSTNAME}-backup-"*.zip 2>/dev/null | head -1)
+if [ -z "$latest_backup" ]; then
+    ISSUES+=("No config backup archive found in $BACKUP_DIR")
 else
+    backup_age_days=$(( ( $(date +%s) - $(stat -c %Y "$latest_backup" 2>/dev/null || echo 0) ) / 86400 ))
+    if [ "$backup_age_days" -gt "$THRESH_BACKUP_MAX_AGE_DAYS" ]; then
+        ISSUES+=("Last backup is ${backup_age_days} days old ($(basename "$latest_backup"))")
+    fi
+
+    backup_stamp_file="$LOG_DIR/healthcheck/.backup_verified"
+    backup_stamp="$(stat -c '%n:%Y' "$latest_backup" 2>/dev/null)"
+    if [ "$(cat "$backup_stamp_file" 2>/dev/null)" != "$backup_stamp" ]; then
+        backup_problem=""
+        if ! unzip -tq "$latest_backup" >/dev/null 2>&1; then
+            backup_problem="archive is corrupt"
+        else
+            backup_entries=$(unzip -Z1 "$latest_backup" 2>/dev/null)
+            backup_missing=()
+            for required_artifact in \
+                "kometa/config/config.yml" \
+                "kometa/scripts/config.yml" \
+                "crontab.txt" \
+                "docker/aura/config/AURA.db"
+            do
+                grep -qx "$required_artifact" <<< "$backup_entries" || backup_missing+=("$required_artifact")
+            done
+            grep -qE '^docker/floppy/(floppy\.dump|db\.sqlite3)$' <<< "$backup_entries" \
+                || backup_missing+=("docker/floppy database")
+            [ ${#backup_missing[@]} -gt 0 ] && backup_problem="is missing ${backup_missing[*]}"
+        fi
+        if [ -n "$backup_problem" ]; then
+            ISSUES+=("Backup $backup_problem ($(basename "$latest_backup"))")
+        else
+            echo "$backup_stamp" > "$backup_stamp_file"
+        fi
+    fi
+
+    # Floppy writes its own daily PostgreSQL dump; it must never go stale
+    latest_floppy_dump=$(ls -t "$HOME/docker/floppy/backups/postgres/"*.dump 2>/dev/null | head -1)
+    if [ -z "$latest_floppy_dump" ]; then
+        WARNINGS+=("Floppy has no PostgreSQL dump in docker/floppy/backups/postgres")
+    else
+        floppy_dump_age_h=$(( ( $(date +%s) - $(stat -c %Y "$latest_floppy_dump" 2>/dev/null || echo 0) ) / 3600 ))
+        if [ "$floppy_dump_age_h" -gt 36 ]; then
+            WARNINGS+=("Floppy internal PostgreSQL dump is ${floppy_dump_age_h}h old")
+        fi
+    fi
+fi
+
+# Check AURA (MediUX artwork sync) — a stopped container is already reported by
+# the container loop above, so this block only inspects a running one.
+if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx aura; then
     aura_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "http://localhost:3000/" 2>/dev/null)
     if [ "$aura_http" != "200" ]; then
         ISSUES+=("AURA web UI unreachable at http://localhost:3000 (HTTP $aura_http)")
@@ -635,9 +753,36 @@ CURRENT_FINGERPRINT=$(printf '%s\n' "${ISSUES[@]}" | sort)
 PREV_FINGERPRINT=""
 [ -f "$LAST_ALERT_FILE" ] && PREV_FINGERPRINT=$(cat "$LAST_ALERT_FILE")
 
-if [ ${#ISSUES[@]} -gt 0 ]; then
-    # Only alert if issues changed (prevents repeated alerts for same problem)
+# Re-alert bookkeeping: a fingerprint that never changes used to be sent exactly
+# once, so a standing problem could be forgotten after a single notification.
+RENAG_SINCE_FILE="$LOG_DIR/healthcheck/.fingerprint_since"
+RENAG_SENT_FILE="$LOG_DIR/healthcheck/.fingerprint_last_sent"
+RENAG_SEC=$((THRESH_RENAG_HOURS * 3600))
+now_ts=$(date +%s)
+
+should_alert() {
+    # Echoes a suffix for the alert title when re-alerting, nothing otherwise.
+    # Returns 0 (alert now) or 1 (already reported, stay quiet).
     if [ "$CURRENT_FINGERPRINT" != "$PREV_FINGERPRINT" ]; then
+        echo "$now_ts" > "$RENAG_SINCE_FILE"
+        echo "$now_ts" > "$RENAG_SENT_FILE"
+        return 0
+    fi
+    local since_ts last_sent
+    since_ts=$(cat "$RENAG_SINCE_FILE" 2>/dev/null || echo "$now_ts")
+    last_sent=$(cat "$RENAG_SENT_FILE" 2>/dev/null || echo "$since_ts")
+    if [ $((now_ts - since_ts)) -ge "$RENAG_SEC" ] && [ $((now_ts - last_sent)) -ge "$RENAG_SEC" ]; then
+        echo "$now_ts" > "$RENAG_SENT_FILE"
+        echo " (still open $(( (now_ts - since_ts) / 3600 ))h)"
+        return 0
+    fi
+    return 1
+}
+
+if [ ${#ISSUES[@]} -gt 0 ]; then
+    # Alert on new issues, and re-alert an unchanged set every THRESH_RENAG_HOURS
+    renag_suffix=$(should_alert)
+    if [ $? -eq 0 ]; then
         desc=""
         for issue in "${ISSUES[@]}"; do
             desc+="• $issue"$'\n'
@@ -645,9 +790,21 @@ if [ ${#ISSUES[@]} -gt 0 ]; then
         for warn in "${WARNINGS[@]}"; do
             desc+="• ⚠ $warn"$'\n'
         done
-        # Build a short summary for the title (e.g. "sonarr, disk, temp")
-        title_summary=$(printf '%s\n' "${ISSUES[@]}" "${WARNINGS[@]}" | sed 's/Service \([^ ]*\).*/\1/; s/Container \([^ ]*\).*/\1/; s/.*disk.*/disk/i; s/.*memory.*/memory/i; s/.*temperature.*/temp/i; s/.*has not run.*/stale task/i' | sort -u | paste -sd', ')
-        discord_notify "error" "❌ Health Check — $title_summary" "$desc"
+        # Build a short summary for the title (e.g. "sonarr, disk, backup")
+        title_summary=$(printf '%s\n' "${ISSUES[@]}" "${WARNINGS[@]}" | sed -E \
+            -e 's/^Service ([^ ]+) .*/\1/' \
+            -e 's/^Container ([^ ]+) .*/\1/' \
+            -e 's/^([^ ]+) not responding.*/\1/' \
+            -e 's/.*[Bb]ackup.*/backup/' \
+            -e 's/.*(SMART|reallocated|pending sector).*/disk health/' \
+            -e 's/^Media drive.*/disk/' \
+            -e 's/.*[Dd]isk.*/disk/' \
+            -e 's/.*[Mm]emory.*/memory/' \
+            -e 's/.*temperature.*/temp/' \
+            -e 's/.*(has not run|has never logged|last ran).*/stale task/' \
+            -e 's/.*PiBoard.*/piboard/' \
+            | cut -c1-60 | sort -u | paste -sd', ')
+        discord_notify "error" "❌ Health Check — $title_summary$renag_suffix" "$desc"
     fi
     # Save current issues
     printf '%s' "$CURRENT_FINGERPRINT" > "$LAST_ALERT_FILE"
@@ -659,12 +816,13 @@ fi
 # Check for warnings only (no critical issues)
 if [ ${#WARNINGS[@]} -gt 0 ]; then
     CURRENT_FINGERPRINT=$(printf '%s\n' "${WARNINGS[@]}" | sort)
-    if [ "$CURRENT_FINGERPRINT" != "$PREV_FINGERPRINT" ]; then
+    renag_suffix=$(should_alert)
+    if [ $? -eq 0 ]; then
         desc=""
         for warn in "${WARNINGS[@]}"; do
             desc+="• $warn"$'\n'
         done
-        discord_notify "warning" "⚠️ Health Check — warnings" "$desc"
+        discord_notify "warning" "⚠️ Health Check — warnings$renag_suffix" "$desc"
     fi
     printf '%s' "$CURRENT_FINGERPRINT" > "$LAST_ALERT_FILE"
     echo "[$(date +%Y-%m-%d\ %H:%M)] WARN (${#WARNINGS[@]} warnings): $(IFS=', '; echo "${WARNINGS[*]}")" >> "$LOG_FILE"
@@ -678,7 +836,7 @@ if [ -n "$PREV_FINGERPRINT" ]; then
         [ -n "$prev_issue" ] && desc+="• ~~$prev_issue~~"$'\n'
     done <<< "$PREV_FINGERPRINT"
     discord_notify "success" "✅ All Issues Resolved" "$desc"
-    rm -f "$LAST_ALERT_FILE"
+    rm -f "$LAST_ALERT_FILE" "$RENAG_SINCE_FILE" "$RENAG_SENT_FILE"
 fi
 
 # Healthy — single heartbeat line
