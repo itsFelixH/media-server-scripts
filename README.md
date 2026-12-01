@@ -99,20 +99,27 @@ Monitors system resources and service health. Runs silently, logs output, and se
 
 #### Checks performed
 
-- **Services**: Plex (`plexmediaserver`), Kometa, UMTK, ImageMaid, Floppy, PiBoard, Radarr, Sonarr, Bazarr, AURA, smart-home stack (Home Assistant, Matter Server, OpenThread Border Router, Music Assistant)
-- **APIs**: Plex, Radarr, Sonarr, Bazarr, UMTK, Home Assistant (`:8123`), Matter Server (`:5580`), Music Assistant (`:8095`)
+- **Services**: Plex (`plexmediaserver`), Kometa, UMTK, ImageMaid, Floppy, PiBoard, Radarr, Sonarr, Bazarr, AURA, smart-home stack (Home Assistant, Matter Server, OpenThread Border Router, Music Assistant) — `systemctl --user` units (`piboard-api`) are resolved as well as system units
+- **APIs / HTTP probes**: driven by `services.http_probes` in `config.yml`, not hardcoded — Plex, Radarr, Sonarr, Bazarr, UMTK, Home Assistant (`:8123`), Matter Server (`:5580`), Music Assistant (`:8095`), plus optional remote probes (`origin=remote`) whose failures are warnings only. A probe with a `gate` (container name) is skipped while that container is down, because the container check already reports it
 - **Music Assistant**: container + web UI, plus `/info` (master-server status/version) and the JSON-RPC API (`config/providers`) — a broken Tidal login, Sonos provider or AirPlay receiver reports as a warning even while the UI stays up. The player count is *logged only*, because a Sonos speaker in standby legitimately disappears from `players/all`
-- **Disk**: Mount check (`/mnt/Media`), disk usage percentage
+- **Disk**: Mount check (`/mnt/Media`), disk usage percentage with a warning tier for the media drive (`THRESH_DISK_MEDIA_WARN`)
+- **Disk health (SMART)**: `smartctl -j -H -A -d sat /dev/sda` — overall pass/fail, temperature (`THRESH_SMART_TEMP_WARN`), reallocated sectors and pending sectors. The external USB HDD has no redundancy, so SMART is the only early warning before data loss
 - **Hardware**: CPU temperature (Raspberry Pi `vcgencmd` or `/sys/class/thermal/`), RAM usage
 - **Network**: Internet connectivity ping
 - **Containers**: running/health state with auto-restart, plus restarts *since the previous check* (baseline in `logs/healthcheck/.container-restart-counts`) so a single past crash loop does not warn forever
+- **Scheduled tasks**: recency of every cron-driven script and container-internal schedule — a task that has never logged or overran its window (`THRESH_TASK_STALE_MIN`, ~26 h) is reported instead of failing silently
+- **PiBoard data heartbeat**: `system-status.json` freshness (`THRESH_PIBOARD_DATA_STALE_MIN`); a stale collector is re-run once on the spot before it is reported
+- **Backup verification**: archive age (`THRESH_BACKUP_MAX_AGE_DAYS`), size drift (`THRESH_BACKUP_SIZE_DRIFT_PCT`) and a *content* manifest — the ZIP integrity check alone once stayed green while the Floppy database was missing entirely
+- **Floppy database**: internal PostgreSQL dump freshness, because Floppy writes its own dump independently of `backup.sh`
 - **UMTK overlays**: every `/umtk/*.yml` referenced by the Kometa config exists, and no `*_OVERLAYS.yml` is empty or has an empty `overlays:` block (`overlays: {}`, `overlays: []`, bare key, comment-only) — repaired on the spot via `fix-umtk-overlays.sh`
 - **Maintenance**: Days since last `maintenance.sh` run
+- **Re-alerts**: an unresolved issue is re-sent to Discord via `should_alert()` instead of only alerting on the first failure
 
 #### Output
 
 - Log: `logs/healthcheck/healthcheck_YYYYMMDD.log`
 - Alert: Discord `notifications.error` webhook on service failure or high disk/temp
+- Summary: `logs/` → `~/docker/piboard/data/healthcheck-summary.json` for the PiBoard health page
 
 </details>
 
@@ -121,9 +128,16 @@ Monitors system resources and service health. Runs silently, logs output, and se
 
 Collects system statistics, docker container status, service health, network metrics, and script last-run info every minute for the PiBoard dashboard.
 
+Containers come from `services.docker_containers` and `systemctl --user` units (for example `piboard-api`) are
+resolved by `LoadState`, so registering a service in `config.yml` is enough — nothing is hardcoded here.
+Remote services are taken from `services.http_probes` with `origin=remote`.
+
 #### Output
 
 - Output JSON: `~/docker/piboard/data/system-status.json`
+  - `services` — per-container/per-unit state, health and uptime
+  - `disk_health` — SMART pass/fail, disk temperature, power-on hours, reallocated and pending sectors
+  - `backup` — newest archive name, age, size, file count, `.last-backup.json` verdict and missing artifacts
 
 </details>
 
@@ -169,21 +183,42 @@ Weekly system maintenance script. Runs package updates, cleans Docker, rotates l
 </details>
 
 <details>
-<summary><strong>backup.sh</strong> — configuration backup</summary>
+<summary><strong>backup.sh</strong> — configuration & database backup</summary>
 
-Creates a zip archive of all critical configuration files and saves it to the media drive. Keeps the last 5 backups.
+Creates a zip archive of all critical configuration files **and both databases**, then verifies the
+content before reporting success. Keeps the last 5 backups.
 
 #### Folders backed up
 
-- `~/kometa/config/`
+- `~/kometa/config/` (plus `scripts/config.yml`)
 - `~/UMTK/config/`
 - `~/ImageMaid/config/`
-- `~/docker/`
+- `~/docker/` (compose files + service configs, including PiBoard, Calendar Bot)
 - `~/.config/systemd/user/`
+- Home Assistant / Matter / Thread configuration
+- `crontab` and `AURA/aura.db`
+
+#### Databases
+
+- **AURA** — atomic SQLite online backup (`sqlite3 .backup`) of `aura.db`, safe while AURA runs
+- **Floppy** — `pg_dump -Fc -Z6` executed *inside* the Floppy container against the private unix socket
+  (`/run/floppy-pg`). PostgreSQL 18 has no TCP listener, so dumping over the network is impossible;
+  copying `pgdata/` would capture torn pages. A dump smaller than 1 MB counts as a failure. Older
+  installs still on SQLite fall back to the legacy `floppy.db` copy
+
+#### Verification
+
+- `unzip -t` archive integrity
+- **Content manifest** — the archive must contain the Kometa config, crontab, `aura.db` and the Floppy
+  PostgreSQL dump; a valid ZIP with a missing database is still a failed backup
+- **Size drift** — a drop beyond `THRESH_BACKUP_SIZE_DRIFT_PCT` against the previous archive warns,
+  because it usually means a collection directory silently stopped being captured
 
 #### Output
 
 - Archive: `/mnt/Media/backups/<hostname>-backup-YYYYMMDD.zip`
+- Status: `/mnt/Media/backups/.last-backup.json` (read by `healthcheck.sh` and PiBoard)
+- Log: `logs/backup/backup_YYYYMMDD_HHMMSS.log`
 
 </details>
 
@@ -387,6 +422,45 @@ never shrinks a shelf), so every window stays accurate: after the switch `Upcomi
 ## Discord Notifications
 
 All scripts share a single `discord_notify` function defined in `config.sh`. No per-script notification code needed.
+
+---
+
+## Configuration Reference
+
+Everything `healthcheck.sh` and `piboard-data.sh` monitor comes from `config.yml` — no service names or
+URLs are hardcoded in the scripts.
+
+### `services.http_probes`
+
+```yaml
+services:
+  http_probes:
+    # name|url|codes|severity|gate|origin
+    - plex|http://localhost:32400/identity|200,401|issue|container:plex|local
+    - homeassistant|http://localhost:8123/|200,302|issue|container:homeassistant|local
+    - adguardhome|http://lumos/|200,302|warning|always|remote
+```
+
+| Field | Values | Meaning |
+|-------|--------|---------|
+| `name` | free text | Label in logs, Discord alerts and PiBoard |
+| `url` | URL | Probe target |
+| `codes` | `200,401` | Accepted HTTP status codes (Plex answers 401 without a token) |
+| `severity` | `issue` / `warning` | `issue` = failure (Discord + red card), `warning` = yellow only |
+| `gate` | `container:<name>` / `always` | Skipped while that container is stopped, because the container check already reports it |
+| `origin` | `local` / `remote` | `remote` probes never raise a hard failure, so an offline laptop cannot page you |
+
+### Thresholds (`config.sh` defaults)
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `THRESH_DISK_MEDIA_WARN` | `85` | Media drive usage (%) that triggers a warning, critical at `THRESH_DISK_MEDIA_CRITICAL` (95) |
+| `THRESH_SMART_TEMP_WARN` | `55` | HDD/SSD temperature (°C) that triggers a warning |
+| `THRESH_TASK_STALE_MIN` | `1560` | Minutes (~26 h) after which a scheduled task counts as "has not run" |
+| `THRESH_BACKUP_MAX_AGE_DAYS` | `8` | Weekly backup + 1 day grace before it is stale |
+| `THRESH_BACKUP_SIZE_DRIFT_PCT` | `40` | Shrink (%) versus the previous archive that is suspicious |
+| `THRESH_PIBOARD_DATA_STALE_MIN` | `15` | Minutes after which `system-status.json` counts as stale |
+| `THRESH_RENAG_HOURS` | `6` | Re-alert an unchanged, unresolved issue after N hours |
 
 ---
 
