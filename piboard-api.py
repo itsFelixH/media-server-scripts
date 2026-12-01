@@ -94,6 +94,10 @@ COMPOSE_DIR_OVERRIDES = {
     "matter-server": "~/docker/homeassistant",
     "music-assistant": "~/docker/homeassistant",
     "otbr": "~/docker/homeassistant",
+    # NetBird control plane — one stack, three containers (collapsed by the dedupe below)
+    "netbird-server": "~/docker/netbird",
+    "netbird-dashboard": "~/docker/netbird",
+    "netbird-traefik": "~/docker/netbird",
     "floppy-redis": None,
 }
 
@@ -312,6 +316,29 @@ ALLOWED_TASKS = {
         "command": "docker compose restart",
         "cwd": "isponsorblocktv",
         "description": "Restart iSponsorBlockTV",
+        "category": "docker",
+    },
+    # NetBird control plane — single-service restarts so the stack stays reachable
+    "restart-netbird-server": {
+        "type": "command",
+        "command": "docker compose restart netbird-server",
+        "cwd": "netbird",
+        "description": "Restart NetBird Server (mesh drops for a few seconds)",
+        "category": "docker",
+        "confirm": True,
+    },
+    "restart-netbird-dashboard": {
+        "type": "command",
+        "command": "docker compose restart dashboard",
+        "cwd": "netbird",
+        "description": "Restart NetBird Dashboard",
+        "category": "docker",
+    },
+    "restart-netbird-traefik": {
+        "type": "command",
+        "command": "docker compose restart traefik",
+        "cwd": "netbird",
+        "description": "Restart NetBird Traefik (TLS ingress)",
         "category": "docker",
     },
 
@@ -579,7 +606,8 @@ ALLOWED_TASKS = {
 LOGGABLE_CONTAINERS = [
     "kometa", "umtk", "imagemaid", "floppy", "piboard", "floppy-redis",
     "radarr", "sonarr", "bazarr", "aura", "homeboard", "calendar-bot",
-    "homeassistant", "matter-server", "music-assistant", "otbr", "isponsorblocktv"
+    "homeassistant", "matter-server", "music-assistant", "otbr", "isponsorblocktv",
+    "netbird-server", "netbird-dashboard", "netbird-traefik"
 ]
 
 # Log file sources (non-docker)
