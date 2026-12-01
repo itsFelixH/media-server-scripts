@@ -262,6 +262,25 @@ if [ -f "$FLOPPY_DB" ]; then
     backup_sqlite_db "$FLOPPY_DB" "$TEMP_DIR/docker/floppy/db.sqlite3" "Floppy (legacy SQLite)"
 fi
 
+# --- NetBird control plane (management store + embedded IdP + server config) ---
+# store.db holds peers, groups, policies, networks/routes and setup keys; idp.db
+# holds the embedded-IdP accounts (admin password hash, MFA enrollment). Losing
+# either means re-enrolling every peer, so both are backed up online.
+# The multi-megabyte GeoIP/GeoNames caches in the same volume are intentionally skipped.
+NETBIRD_DIR="${NETBIRD_DIR:-$HOME/docker/netbird}"
+NETBIRD_VOLUME_DIR="${NETBIRD_VOLUME_DIR:-/var/lib/docker/volumes/netbird_netbird_data/_data}"
+NETBIRD_BACKED_UP=false
+if [ -d "$NETBIRD_VOLUME_DIR" ]; then
+    mkdir -p "$TEMP_DIR/docker/netbird"
+    backup_sqlite_db "$NETBIRD_VOLUME_DIR/store.db" "$TEMP_DIR/docker/netbird/store.db" "NetBird management store"
+    backup_sqlite_db "$NETBIRD_VOLUME_DIR/idp.db" "$TEMP_DIR/docker/netbird/idp.db" "NetBird embedded IdP"
+    if [ -f "$NETBIRD_DIR/config.yaml" ]; then
+        cp "$NETBIRD_DIR/config.yaml" "$TEMP_DIR/docker/netbird/config.yaml" 2>/dev/null \
+            && echo "  [✓] NetBird server config copied"
+    fi
+    [ -f "$TEMP_DIR/docker/netbird/store.db" ] && NETBIRD_BACKED_UP=true
+fi
+
 echo
 
 # Create main config backup zip
@@ -299,6 +318,12 @@ if cd "$TEMP_DIR" && zip -rq "$BACKUP_FILE" . ; then
     do
         grep -qx "$required_artifact" <<< "$ARCHIVE_ENTRIES" || MISSING_ARTIFACTS+=("$required_artifact")
     done
+    # NetBird: only required on hosts that actually run the control plane
+    if [ "$NETBIRD_BACKED_UP" = true ]; then
+        for required_artifact in "docker/netbird/store.db" "docker/netbird/idp.db"; do
+            grep -qx "$required_artifact" <<< "$ARCHIVE_ENTRIES" || MISSING_ARTIFACTS+=("$required_artifact")
+        done
+    fi
     # Floppy: PostgreSQL dump or (legacy) SQLite DB — at least one must be present
     if ! grep -qE '^docker/floppy/(floppy\.dump|db\.sqlite3)$' <<< "$ARCHIVE_ENTRIES"; then
         MISSING_ARTIFACTS+=("docker/floppy/floppy.dump")
@@ -309,7 +334,7 @@ if cd "$TEMP_DIR" && zip -rq "$BACKUP_FILE" . ; then
         discord_notify "error" "❌ Backup Incomplete" \
             "Archive is valid but misses required artifacts: ${MISSING_ARTIFACTS[*]}"
     else
-        echo "[✓] Manifest check passed (5 required artifacts present)"
+        echo "[✓] Manifest check passed (all required artifacts present)"
     fi
 
     # Size sanity: a sudden shrink means data silently dropped out of the archive
