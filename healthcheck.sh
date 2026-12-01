@@ -422,6 +422,25 @@ if [ ${#SERVICES_HTTP_PROBES[@]} -gt 0 ]; then
     done
 fi
 
+# --- LAN DNS resolver ---
+# The adguardhome HTTP probe only proves the web UI answers. If the resolver
+# listener (:53) dies, every LAN client loses *.felix-ho.de while the UI keeps
+# returning 200. Ask the resolver itself, and require a real A answer: the
+# wildcard CNAME alone answers even when the per-host rewrite is gone.
+if [ -n "${DNS_RESOLVER:-}" ]; then
+    if ! command -v dig >/dev/null 2>&1; then
+        WARNINGS+=("dig is missing — LAN DNS resolver $DNS_RESOLVER could not be verified")
+    else
+        dns_answer=$(dig +short +time=3 +tries=1 "@$DNS_RESOLVER" "$DNS_TEST_NAME" A 2>/dev/null \
+            | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | head -1)
+        if [ -z "$dns_answer" ]; then
+            WARNINGS+=("LAN DNS resolver $DNS_RESOLVER returned no A record for $DNS_TEST_NAME (port 53)")
+        elif [ -n "${DNS_EXPECT:-}" ] && [ "$dns_answer" != "$DNS_EXPECT" ]; then
+            WARNINGS+=("LAN DNS resolver $DNS_RESOLVER resolves $DNS_TEST_NAME to $dns_answer (expected $DNS_EXPECT)")
+        fi
+    fi
+fi
+
 # Check Music Assistant (if container is running)
 # The web UI can stay up while a provider (Tidal, Sonos, AirPlay Receiver …) is
 # broken, so probe the API too: /info reports the master server state and
@@ -634,6 +653,7 @@ else
                 "kometa/config/config.yml" \
                 "kometa/scripts/config.yml" \
                 "crontab.txt" \
+                "docker/edge/Caddyfile" \
                 "docker/aura/config/AURA.db"
             do
                 grep -qx "$required_artifact" <<< "$backup_entries" || backup_missing+=("$required_artifact")
