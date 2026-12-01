@@ -5,7 +5,8 @@
 #
 # Caching strategy:
 #   Fast (every run):   memory, cpu temp, uptime, network
-#   Medium (5 min):     root disk, services, containers, last runs, plex info
+#   Medium (5 min):     root disk, services, containers, last runs, plex info,
+#                       disk health (SMART), weekly backup status
 #   Slow (1 hour):      library stats, audit, resolution/codec breakdown
 #   Daily:              media disk, growth CSV, genre/decade, content (upcoming/recent)
 
@@ -131,25 +132,32 @@ if cache_stale "$SERVICES_CACHE" 300; then
     read -r _drT _drU _drF _drP <<< $(df -BG / | awk 'NR==2 {gsub("G",""); print $2, $3, $4, $5}')
     _drP="${_drP%\%}"
 
-    # Services
+    # Services — host systemd units from services.arr. piboard-api lives in the
+    # *user* manager (systemctl --user), which the system manager cannot see.
     _svc_json="[]"
-    for svc in "$PLEX_SERVICE" "${ARR_SERVICES[@]}" piboard-api; do
+    for svc in "$PLEX_SERVICE" "${ARR_SERVICES[@]}"; do
         svc="${svc//$'\r'/}"
         [ -z "$svc" ] && continue
-        if [ "$svc" = "piboard-api" ]; then
-            status=$(systemctl --user is-active piboard-api 2>/dev/null || (nc -z 127.0.0.1 5052 2>/dev/null && echo "active") || echo "inactive")
-        else
-            status=$(systemctl is-active "$svc" 2>/dev/null || echo "inactive")
+        status=$(systemctl is-active "$svc" 2>/dev/null || echo "inactive")
+        if [ "$status" != "active" ] && \
+           [ "$(systemctl --user show -p LoadState --value "$svc" 2>/dev/null)" = "loaded" ]; then
+            status=$(systemctl --user is-active "$svc" 2>/dev/null || echo "inactive")
         fi
         _svc_json=$(echo "$_svc_json" | jq --arg n "$svc" --arg s "$status" '. + [{"name":$n,"status":$s}]')
     done
 
-    # AdGuard Home on lumos (DNS Shield)
-    _ag_status="inactive"
-    if curl -s -m 2 -o /dev/null http://lumos 2>/dev/null; then
-        _ag_status="active"
-    fi
-    _svc_json=$(echo "$_svc_json" | jq --arg n "adguardhome" --arg s "$_ag_status" '. + [{"name":$n,"status":$s}]')
+    # Remote services (e.g. AdGuard Home on lumos) come from services.http_probes
+    # so the dashboard and healthcheck share one source of truth.
+    for probe in "${SERVICES_HTTP_PROBES[@]}"; do
+        IFS='|' read -r _p_name _p_url _p_codes _p_severity _p_gate _p_origin <<< "$probe"
+        [ -z "$_p_name" ] && continue
+        [ "${_p_origin:-local}" = "remote" ] || continue
+        _p_status="inactive"
+        if curl -s -m 2 -o /dev/null "$_p_url" 2>/dev/null; then
+            _p_status="active"
+        fi
+        _svc_json=$(echo "$_svc_json" | jq --arg n "$_p_name" --arg s "$_p_status" '. + [{"name":$n,"status":$s}]')
+    done
 
     # Containers
     _ctr_json="[]"
@@ -235,6 +243,50 @@ if cache_stale "$SERVICES_CACHE" 300; then
         fi
     fi
 
+    # Disk health (SMART). The library HDD is a USB disk behind a SAT bridge with
+    # no redundancy, so SMART data is the only early warning that exists.
+    _smart_device="${SMART_DEVICE:-/dev/sda}"
+    _disk_health='{"available":false}'
+    if command -v smartctl >/dev/null 2>&1 && [ -b "$_smart_device" ]; then
+        _smart_json=$(sudo -n timeout 10 smartctl -j -H -A -d sat "$_smart_device" 2>/dev/null)
+        if [ -n "$_smart_json" ]; then
+            _disk_health=$(echo "$_smart_json" | jq --arg dev "$_smart_device" '{
+                available: true,
+                device: $dev,
+                passed: (.smart_status.passed // null),
+                temperature_c: (.temperature.current // null),
+                power_on_hours: ([.ata_smart_attributes.table[]? | select(.id == 9) | (.raw.string // "" | split(" ")[0] | tonumber?)] | map(select(. != null)) | first),
+                reallocated: ([.ata_smart_attributes.table[]? | select(.id == 5) | .raw.value] | first // 0),
+                pending: ([.ata_smart_attributes.table[]? | select(.id == 197) | .raw.value] | first // 0)
+            }' 2>/dev/null || echo '{"available":false}')
+        fi
+    fi
+
+    # Weekly config backup status (backup.sh writes $BACKUP_DIR/.last-backup.json)
+    _backup_archive=$(ls -t "$BACKUP_DIR/${SERVER_HOSTNAME}-backup-"*.zip 2>/dev/null | head -1)
+    _backup_detail=$(jq -c '.' "$BACKUP_DIR/.last-backup.json" 2>/dev/null || echo '{}')
+    if [ -n "$_backup_archive" ]; then
+        _backup_json=$(jq -n \
+            --arg archive "$(basename "$_backup_archive")" \
+            --argjson ts "$(stat -c %Y "$_backup_archive" 2>/dev/null || echo 0)" \
+            --argjson size_bytes "$(stat -c %s "$_backup_archive" 2>/dev/null || echo 0)" \
+            --argjson detail "$_backup_detail" \
+            '{archive: $archive, timestamp: $ts, size_bytes: $size_bytes,
+              files: ($detail.files // 0), ok: (if ($detail | length) == 0 then null else ($detail.ok // false) end),
+              floppy_dump_bytes: ($detail.floppy_dump_bytes // 0),
+              missing_artifacts: ($detail.missing_artifacts // [])}')
+    else
+        _backup_json='{"archive":null,"timestamp":0,"size_bytes":0,"files":0,"ok":false,"floppy_dump_bytes":0,"missing_artifacts":[]}'
+    fi
+    # Floppy writes its own daily PostgreSQL dump — surface its age as well
+    _floppy_dump_ts=0
+    _floppy_dump_file=$(ls -t "$HOME/docker/floppy/backups/postgres/"*.dump 2>/dev/null | head -1)
+    [ -n "$_floppy_dump_file" ] && _floppy_dump_ts=$(stat -c %Y "$_floppy_dump_file" 2>/dev/null || echo 0)
+    _backup_json=$(echo "$_backup_json" | jq --argjson ts "${_floppy_dump_ts:-0}" '. + {floppy_dump_ts: $ts}')
+
+    echo "$_disk_health" > "$DATA_DIR/.disk-health.json"
+    echo "$_backup_json" > "$DATA_DIR/.backup-status.json"
+
     # Write JSON cache files (safe against single quotes in data)
     echo "$_svc_json" > "$DATA_DIR/.services-list.json"
     echo "$_ctr_json" > "$DATA_DIR/.containers-list.json"
@@ -261,6 +313,10 @@ plex_json=$(cat "$DATA_DIR/.plex-info.json" 2>/dev/null || echo '{}')
 kometa_status_json=$(cat "$DATA_DIR/.kometa-status.json" 2>/dev/null)
 [ -z "$kometa_status_json" ] || ! echo "$kometa_status_json" | jq . >/dev/null 2>&1 && kometa_status_json='{}'
 kometa_history_json=$(cat "$DATA_DIR/.kometa-history.json" 2>/dev/null || echo '[]')
+disk_health_json=$(cat "$DATA_DIR/.disk-health.json" 2>/dev/null || echo '{"available":false}')
+echo "$disk_health_json" | jq . >/dev/null 2>&1 || disk_health_json='{"available":false}'
+backup_json=$(cat "$DATA_DIR/.backup-status.json" 2>/dev/null || echo '{}')
+echo "$backup_json" | jq . >/dev/null 2>&1 || backup_json='{}'
 
 # ===== SLOW DATA (every hour) =====
 
@@ -803,6 +859,8 @@ jq -n \
     --argjson age_content "$_age_content" \
     --argjson storage_report_ts "${storage_report_ts:-0}" \
     --argjson catalog_ts "${catalog_ts:-0}" \
+    --argjson disk_health "$disk_health_json" \
+    --argjson backup "$backup_json" \
     '{
         timestamp: $timestamp,
         memory: { total_mb: $mem_total, used_mb: $mem_used, available_mb: $mem_available },
@@ -818,6 +876,8 @@ jq -n \
         top_procs: $top_procs,
         services: $services,
         containers: $containers,
+        disk_health: $disk_health,
+        backup: $backup,
         last_runs: $last_runs,
         library: $library,
         network: { ip: $net_ip, gateway: $net_gateway, gateway_ok: $net_gateway_ok, internet_ms: $net_internet_ms, tailscale: { ip: $ts_ip, status: $ts_status } },
