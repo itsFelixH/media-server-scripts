@@ -106,14 +106,6 @@ SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPTS_DIR/config.sh"
 
 SCRIPT_NAME="fix-hub-order.sh"
-mkdir -p "$LOG_DIR/fix-hub-order"
-LOG_FILE="$LOG_DIR/fix-hub-order/fix-hub-order_$(date +%Y%m%d_%H%M%S).log"
-
-if [ "$QUIET" = true ]; then
-    exec > "$LOG_FILE" 2>&1
-else
-    exec > >(tee -a "$LOG_FILE") 2>&1
-fi
 
 [ -z "$PLEX_DB" ] && PLEX_DB="/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db"
 [ ${#SECTION_ARGS[@]} -eq 0 ] && SECTION_ARGS=("4" "5")
@@ -130,12 +122,25 @@ if [ "$EUID" -ne 0 ]; then
     else
         echo "Elevating with sudo (the library DB is root-only; nothing is written)..."
     fi
-    exec sudo bash "$0" "${ORIG_ARGS[@]}"
+    # config.sh derives $LOG_DIR and the config paths from $HOME, so keep the
+    # invoker's HOME instead of sudo's /root.
+    exec sudo env HOME="$HOME" bash "$0" "${ORIG_ARGS[@]}"
+fi
+
+# Logging starts only once we are root: the elevated re-exec above would
+# otherwise open a second log under /root.
+mkdir -p "$LOG_DIR/fix-hub-order"
+LOG_FILE="$LOG_DIR/fix-hub-order/fix-hub-order_$(date +%Y%m%d_%H%M%S).log"
+
+if [ "$QUIET" = true ]; then
+    exec > "$LOG_FILE" 2>&1
+else
+    exec > >(tee -a "$LOG_FILE") 2>&1
 fi
 
 cleanup() {
     rm -f "$SQL_TMP" "$PLAN_FILE"
-    [ -n "$SUDO_USER" ] && chown "$SUDO_USER" "$LOG_FILE" 2>/dev/null
+    [ -n "$SUDO_USER" ] && chown "$SUDO_USER": "$LOG_FILE" 2>/dev/null
 }
 trap cleanup EXIT
 
