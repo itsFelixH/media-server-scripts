@@ -54,21 +54,46 @@ The script orders the custom hubs by collection `sort_title` (the same order Kom
 spreads them inside the numeric band the custom hubs already occupy, so built-in rows such as
 *Continue Watching* (1000) and *Recently Released* (2000) keep their place.
 
+**Two orderings, two different values.** The library screen and the Home screen do *not* read the same
+column, which is why one can look right while the other is scrambled:
+
+| Screen | Ordered by | Written by |
+|---|---|---|
+| Library → *Collections* grid, and the collection rows of the *Recommended* tab | `metadata_items.title_sort` | Kometa `sort_title` |
+| Plex Home rows, *Manage Recommendations* | `hub_templates."order"` | this script (and Kometa's `auto_sort_hubs`) |
+
+The library grid needs no maintenance: this PMS build has no collection-sort preference
+(`/library/sections/<key>/prefs` returns no `collectionSort`, and `view_settings` is empty), and Plex
+Web requests the default `sort=titleSort:asc`, so the grid follows `title_sort` as long as every
+collection carries the `+NN_NN_…` prefix. Only `hub_templates."order"` collapses and needs the repair
+above.
+
+Note the difference between the two sort parameters when debugging: `?sort=titleSort:asc` (the
+default, and what the UI's *Title* option resolves to) uses `title_sort`, whereas `?sort=title:asc`
+sorts by the visible title and therefore ignores the `+NN_NN` prefixes completely.
+
 **Inspect manually.**
 
 ```bash
 DB="/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db"
 sudo sqlite3 -column "$DB" \
   'SELECT "order", title, home_visibility FROM hub_templates WHERE identifier LIKE "custom.collection.%" ORDER BY section, "order";'
+
+# library-screen order (titleSort) — must match the +NN_NN_ scheme
+curl -s -H "X-Plex-Token: $PLEX_TOKEN" \
+  "$PLEX_URL/library/sections/4/collections?X-Plex-Container-Size=500" | jq -r '.MediaContainer.Metadata[].titleSort'
 ```
 
 Rows sharing an `"order"` value are the ones that cannot be ordered reliably.
 
 **Observed here (Dec 2026).** Movies (section 4) had all 20 custom hubs collapsed into
-`1000.00000000001 … 1000.00000000006`; TV (section 5) still had distinct values, which is why the
-TV Home block sorted correctly while Movies did not. Renumbering Movies to
-`1100 … 1775` fixed both the Home block and *Manage Recommendations*, and the next Kometa run
-returned the same order instead of scrambling it.
+`1000.00000000001 … 1000.00000000006`. TV (section 5) had a partial collapse of its own: 23 hubs on
+only 13 distinct values, ten of them tied at `-11680.2597045899`, which is why *New Season Started* and
+*Returning Shows* kept swapping places. Renumbering Movies to `1047.619048 … 1952.380952` inside the
+1000 (*Continue Watching*) … 2000 (*Recently Released*) band, and TV to `-16250 … 250` below its
+built-in rows (1000+), fixed both the Home block and *Manage Recommendations*, and the following
+Kometa runs returned the same order instead of scrambling it. Re-run the dry run to check for
+regressions: ties show up as repeated `CURRENT` values in the table.
 
 **Related.** [`kometa-plex-emoji-collection-removal-bug.md`](kometa-plex-emoji-collection-removal-bug.md)
 covers a separate Plex-side quirk with emoji collection titles.
