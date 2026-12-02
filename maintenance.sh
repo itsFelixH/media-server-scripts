@@ -197,8 +197,10 @@ system_maintenance() {
     
     # Plex is upgraded explicitly rather than left to the generic upgrade above - see
     # update_plex() for why a "kept back" package would otherwise freeze the server.
+    # A failure must not end in the "completed successfully" notification below: the
+    # version mismatch / dead API may be a broken schema migration that needs a human.
     if $success; then
-        update_plex
+        update_plex || success=false
     fi
 
     # Cleanup
