@@ -14,12 +14,14 @@
 # would report a missing overlay file instead); they are kept valid between runs.
 # UMTK overwrites the placeholder with real content as soon as a show matches.
 #
-# TSSK also hardcodes `label.not: Coming Soon, RequestNeeded` in the New Show
-# overlays while the RequestNeeded label only exists when UMTK's
+# TSSK hardcodes `label.not: Coming Soon, RequestNeeded` in the New Show overlays
+# and UMTK writes the bare `label.not: RequestNeeded` form into
+# UMTK_TV_NEW_SHOWS_OVERLAYS.yml. The RequestNeeded label only exists when UMTK's
 # `label_request_needed` option is enabled. With the option off (the default
 # here) Kometa aborts those overlays with
 #   "Plex Error: label: RequestNeeded not found"
-# so the undefined label is stripped from the generated files as well.
+# so the undefined label is rewritten to `Coming Soon` (a label UMTK does
+# maintain) in the generated files as well.
 #
 # Usage:
 #   ./fix-umtk-overlays.sh [options]
@@ -40,9 +42,11 @@ Usage: fix-umtk-overlays.sh [options]
 Rewrites UMTK overlay files that contain no overlay definitions (empty files,
 comment-only files, or `overlays: {}` / `overlays: []`) with a valid overlay that
 matches no library item, so every file listed in ~/kometa/config/config.yml loads
-without error. Also strips the `RequestNeeded` label filter that TSSK hardcodes
-into the New Show overlays while UMTK's `label_request_needed` is disabled
-(Kometa otherwise fails those overlays with "label: RequestNeeded not found").
+without error. Also rewrites the undefined `RequestNeeded` label filter that TSSK
+and UMTK hardcode into the New Show overlays while UMTK's `label_request_needed`
+is disabled (Kometa otherwise fails those overlays with "label: RequestNeeded
+not found"). Both `label.not: Coming Soon, RequestNeeded` and the bare
+`label.not: RequestNeeded` become `label.not: Coming Soon`.
 
 Options:
   -h, --help      Show this help message
@@ -90,13 +94,19 @@ if grep -qiE "^[[:space:]]*'?label_request_needed'?[[:space:]]*:[[:space:]]*['\"
     REQUEST_NEEDED_LABEL=true
 fi
 
-# Remove the undefined RequestNeeded label from a `label.not` filter and report
-# whether the file was changed (returns 0 = changed, 1 = untouched).
+# Rewrite the undefined RequestNeeded label in a `label.not` filter to `Coming
+# Soon` - a label UMTK does maintain - and report whether the file was changed
+# (returns 0 = changed, 1 = untouched). Handles both the TSSK form
+# (`Coming Soon, RequestNeeded`) and the bare UMTK form (`RequestNeeded`).
 strip_request_needed_label() {
     local file="$1"
     [ "$REQUEST_NEEDED_LABEL" = true ] && return 1
-    grep -qE 'label\.not:[[:space:]]*Coming Soon,[[:space:]]*RequestNeeded' "$file" 2>/dev/null || return 1
-    sed -i -E 's/label\.not:([[:space:]]*)Coming Soon,[[:space:]]*RequestNeeded/label.not:\1Coming Soon/' "$file"
+    grep -qE 'label\.not:.*RequestNeeded' "$file" 2>/dev/null || return 1
+    sed -i -E '
+        s/(label\.not:[[:space:]]*)RequestNeeded[[:space:]]*$/\1Coming Soon/
+        s/(label\.not:[[:space:]]*)Coming Soon,[[:space:]]*RequestNeeded[[:space:]]*$/\1Coming Soon/
+        s/(label\.not:[[:space:]]*)RequestNeeded,[[:space:]]*Coming Soon[[:space:]]*$/\1Coming Soon/
+    ' "$file"
     return 0
 }
 
@@ -165,7 +175,7 @@ for file in "$UMTK_OUTPUT_DIR"/*_OVERLAYS.yml; do
         REAL=$((REAL + 1))
         if strip_request_needed_label "$file"; then
             SANITISED=$((SANITISED + 1))
-            echo "  [+] undefined RequestNeeded label filter removed: $(basename "$file")"
+            echo "  [+] undefined RequestNeeded label filter rewritten to Coming Soon: $(basename "$file")"
         fi
     fi
 done
