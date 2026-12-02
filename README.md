@@ -416,12 +416,14 @@ The Docker-based services have their own internal schedules:
 
 UMTK is also the generator for every TV collection Kometa ingests (`/umtk/*.yml` inside the Kometa
 container): `Coming Soon`, `Upcoming Seasons`, `New Season Started`, `Upcoming Episode`,
-`Upcoming Finale`, `Season Finale`, `Final Episode`, `Returning Shows`, `New Shows`. It runs at 02:00,
+`Upcoming Finale`, `Season Finale`, `Final Episode`, `Returning Shows`. It runs at 02:00,
 before the 05:00 Kometa run, so the YAMLs are always fresh. `New Season Started`
 (`recent_days_new_season_started: 14` in `~/UMTK/config/tssk_config.yml`) lists shows whose newest
 season — season 2 or later — premiered within the last 14 days and replaces the retired
-`recently-premiered.sh` text-file list; brand-new shows are covered by TSSK `New Shows`, whose
-`recent_days_new_show` is set to `14` as well so the shelf, its overlays and UMTK's own window agree.
+`recently-premiered.sh` text-file list. TSSK `New Shows` (`+01_01_newshows`, 14-day *added* window) was
+retired on 2026-12-02 — `build_collection: false` in `tssk_config.yml` and the Plex collection deleted —
+because its window already overlapped `Older Shows Added`; the `RECENTLY ADDED` overlays are unaffected
+(item-level `added: 14` filter, no label or collection dependency).
 
 Those TSSK collections are set to `sync_mode: sync` (UMTK ships `append`, which only ever adds — it
 never shrinks a shelf), so every window stays accurate: after the switch `Upcoming Seasons` dropped from
