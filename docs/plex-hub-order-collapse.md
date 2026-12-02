@@ -42,17 +42,43 @@ deleting and re-promoting the hub. They reproduce (or worsen) the same collapsed
 **The fix.** Renumber `hub_templates."order"` with evenly spaced values in the desired sequence, then
 restart Plex. Bisection has room again and every subsequent Kometa run keeps the order stable.
 
-```bash
-# dry run — shows the plan, writes nothing
-~/kometa/scripts/fix-hub-order.sh
+Stop Plex first (it rewrites the table on shutdown), back up the library DB, then let SQLite generate
+one `UPDATE` per custom hub in `title_sort` order, spread across a free band — here `1100 … 1775`
+inside the 1000 (*Continue Watching*) … 2000 (*Recently Released*) range Movies uses:
 
-# apply to one library (stops/starts Plex, backs up the DB first)
-~/kometa/scripts/fix-hub-order.sh --section Movies --apply --yes
+```bash
+DB="/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db"
+
+sudo systemctl stop plexmediaserver
+sudo sqlite3 "$DB" ".backup '$DB-huborder-$(date +%Y%m%d-%H%M%S).db'"
+
+# generate the statements (review before applying)
+sudo sqlite3 "$DB" <<'SQL' | tee /tmp/hub-order.sql
+SELECT printf('UPDATE hub_templates SET "order" = %.4f WHERE identifier = ''%s'';',
+              low + (rn - 1) * ((high - low) / (total - 1)), identifier)
+  FROM (SELECT h.identifier,
+               ROW_NUMBER() OVER (ORDER BY c.title_sort, c.title) AS rn,
+               COUNT(*) OVER () AS total,
+               1100.0 AS low, 1775.0 AS high          -- band to spread into
+          FROM hub_templates h
+          JOIN metadata_items c
+            ON h.identifier = 'custom.collection.' || h.section || '.' || c.id
+         WHERE h.section = 4                        -- 4 = Movies, 5 = TV Shows
+           AND h.identifier LIKE 'custom.collection.%')
+ ORDER BY rn;
+SQL
+
+sudo sqlite3 "$DB" < /tmp/hub-order.sql     # apply
+sudo systemctl start plexmediaserver
 ```
 
-The script orders the custom hubs by collection `sort_title` (the same order Kometa aims for) and
-spreads them inside the numeric band the custom hubs already occupy, so built-in rows such as
-*Continue Watching* (1000) and *Recently Released* (2000) keep their place.
+Check `/tmp/hub-order.sql` before applying: one statement per collection, ascending values, in
+`+NN_NN_…` order, none outside the band. Use a band the built-in rows leave free — Movies sit between
+1000 and 2000, TV's hubs live below its built-ins (hence the negative values `-16250 … 250`).
+
+A helper script (`fix-hub-order.sh`) used to automate exactly this; it was retired 2026-12-02 because
+the renumber is a one-off repair rather than routine maintenance, so the recipe above is the manual
+equivalent.
 
 **Two orderings, two different values.** The library screen and the Home screen do *not* read the same
 column, which is why one can look right while the other is scrambled:
@@ -60,7 +86,7 @@ column, which is why one can look right while the other is scrambled:
 | Screen | Ordered by | Written by |
 |---|---|---|
 | Library → *Collections* grid, and the collection rows of the *Recommended* tab | `metadata_items.title_sort` | Kometa `sort_title` |
-| Plex Home rows, *Manage Recommendations* | `hub_templates."order"` | this script (and Kometa's `auto_sort_hubs`) |
+| Plex Home rows, *Manage Recommendations* | `hub_templates."order"` | Plex (bisection), driven by Kometa's `auto_sort_hubs` |
 
 The library grid needs no maintenance: this PMS build has no collection-sort preference
 (`/library/sections/<key>/prefs` returns no `collectionSort`, and `view_settings` is empty), and Plex
@@ -92,8 +118,8 @@ only 13 distinct values, ten of them tied at `-11680.2597045899`, which is why *
 *Returning Shows* kept swapping places. Renumbering Movies to `1047.619048 … 1952.380952` inside the
 1000 (*Continue Watching*) … 2000 (*Recently Released*) band, and TV to `-16250 … 250` below its
 built-in rows (1000+), fixed both the Home block and *Manage Recommendations*, and the following
-Kometa runs returned the same order instead of scrambling it. Re-run the dry run to check for
-regressions: ties show up as repeated `CURRENT` values in the table.
+Kometa runs returned the same order instead of scrambling it. Re-check with the `hub_templates` query
+above if rows start drifting: ties show up as repeated `"order"` values.
 
 **Related.** [`kometa-plex-emoji-collection-removal-bug.md`](kometa-plex-emoji-collection-removal-bug.md)
 covers a separate Plex-side quirk with emoji collection titles.

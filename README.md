@@ -81,7 +81,6 @@ overlay file would not load, so a missed 02:30 run heals within half an hour.
 | `storage-report.sh` | Disk usage breakdown by folder/codec/resolution (both libraries) | 28th of month |
 | `plex-vs-arrs.sh` | Compare Plex library against Radarr/Sonarr | Sundays 02:30 |
 | `fix-umtk-overlays.sh` | Rewrite empty UMTK overlay placeholders and replace undefined label filters so Kometa can load them | Daily 02:30 |
-| `fix-hub-order.sh` | Renumber collapsed Plex `hub_templates` order values so Home and Recommendation rows follow `sort_title` | Manual |
 | `media-analyzer.sh` | Filter/analyze video files by codec, resolution, size | Manual |
 | `runkometa.sh` | Interactive Kometa runner with library/mode selection | Manual |
 | `piboard-api.py` | PiBoard action button API server (port 5052) | Always running (systemd) |
@@ -254,44 +253,6 @@ It also rewrites the `RequestNeeded` label filter that TSSK hardcodes into the N
 #### Output
 
 - Log: `logs/fix-umtk-overlays/fix-umtk-overlays_YYYYMMDD_HHMMSS.log`
-
-</details>
-
-<details>
-<summary><strong>fix-hub-order.sh</strong> — Plex hub order renumbering</summary>
-
-Plex stores the row order of a library's Home rows in `hub_templates."order"` (SQLite) and rewrites
-that value by *bisecting* between the two neighbours on every move. Repeated inserts into the same
-spot exhaust the float, several hubs end up on one value, and from then on the order is arbitrary:
-Kometa still logs `Hub Moved: ...` for every hub while Home and *Manage Recommendations* ignore
-`sort_title` completely, and re-runs, Plex restarts or re-promoting the hubs change nothing.
-
-This script orders the custom collection hubs by collection `sort_title`, spreads them evenly inside
-the numeric band those hubs already occupy (so `Continue Watching` at 1000 and `Recently Released` at
-2000 keep their place) and writes the values back. It is a dry run unless `--apply --yes` is passed;
-applying stops Plex, backs up the library DB, renumbers, restarts Plex and prints the resulting Home
-order.
-
-```bash
-./fix-hub-order.sh                             # dry run, sections 4 and 5
-./fix-hub-order.sh --section Movies            # dry run, one library
-./fix-hub-order.sh --section 4 --apply --yes   # write
-```
-
-#### Checks performed
-
-- Custom hubs (`custom.collection.<section>.<ratingKey>`) are matched against the library's
-  collections, so a collection without a hub is skipped instead of shifting the target indices
-- Target order is the collection `sort_title` order — the same order Kometa's
-  `auto_sort_hubs: sort_title` aims for
-- New values stay between the nearest built-in rows; the script aborts when the band has no room
-- Every run needs `sudo` (Plex is stopped to write the DB) and leaves a
-  `<db>-huborder-YYYYMMDD-HHMMSS.db` backup next to the library DB
-
-#### Output
-
-- Log: `logs/fix-hub-order/fix-hub-order_YYYYMMDD_HHMMSS.log`
-- Write-up: [`docs/plex-hub-order-collapse.md`](docs/plex-hub-order-collapse.md)
 
 </details>
 
@@ -548,7 +509,6 @@ through the public `*` CNAME to the WAN IP, where Traefik answers `403`.
 ├── encode-queue.sh
 ├── episode-gaps.sh
 ├── plex-vs-arrs.sh         # Compare Plex vs Radarr/Sonarr
-├── fix-hub-order.sh        # Renumber collapsed Plex hub order values (manual)
 ├── piboard-data.sh         # PiBoard system & service data collector
 ├── piboard-api.py          # PiBoard action API sidecar server
 ├── docs/                   # Known-issue / bug-report write-ups
@@ -575,8 +535,8 @@ through the public `*` CNAME to the WAN IP, where Traefik answers `403`.
   while Home and *Manage Recommendations* kept a wrong order that survived re-runs, a Plex restart and
   hub re-promotion. TV (section 5) still had distinct values and sorted correctly — that asymmetry is
   the tell. **Fixed 2026-12-02** by renumbering the 20 rows to `1100 … 1775` in `sort_title` order; the
-  next Kometa run reproduced the same order instead of scrambling it. Re-run
-  `fix-hub-order.sh --apply --yes` if it recurs. Details:
+  next Kometa run reproduced the same order instead of scrambling it. If it recurs, renumber
+  `hub_templates."order"` by hand — the SQL recipe is in
   [`docs/plex-hub-order-collapse.md`](docs/plex-hub-order-collapse.md).
 
 - **Kometa could not remove items from emoji-named Plex collections** — Plex `1.41.4.9463`, Kometa
