@@ -57,7 +57,7 @@ parses to an empty `overlays:` block:
 | Time (UTC) | Job | Why it matters |
 |------------|-----|----------------|
 | 01:00 | `umtk` container (`CRON=0 2 * * *`, `TZ=Europe/Berlin`, ~6 s runtime) | Writes `~/UMTK/kometa/*_OVERLAYS.yml` incl. the TSSK `label.not` filters |
-| 02:30 | `fix-umtk-overlays.sh` (cron) | Rewrites empty placeholders, strips the undefined `RequestNeeded` label filter |
+| 02:30 | `fix-umtk-overlays.sh` (cron) | Rewrites empty placeholders, replaces the undefined `RequestNeeded` label filter with `Coming Soon` |
 | 04:00 | `kometa` container (`05:00` Europe/Berlin) | Consumes the repaired overlays |
 
 `healthcheck.sh` (every 30 min) is the safety net: it re-runs the repair whenever an
@@ -80,7 +80,7 @@ overlay file would not load, so a missed 02:30 run heals within half an hour.
 | `episode-gaps.sh` | Find TV shows with missing episodes vs TMDB | Sundays 03:00 |
 | `storage-report.sh` | Disk usage breakdown by folder/codec/resolution (both libraries) | 28th of month |
 | `plex-vs-arrs.sh` | Compare Plex library against Radarr/Sonarr | Sundays 02:30 |
-| `fix-umtk-overlays.sh` | Rewrite empty UMTK overlay placeholders and drop undefined label filters so Kometa can load them | Daily 02:30 |
+| `fix-umtk-overlays.sh` | Rewrite empty UMTK overlay placeholders and replace undefined label filters so Kometa can load them | Daily 02:30 |
 | `media-analyzer.sh` | Filter/analyze video files by codec, resolution, size | Manual |
 | `runkometa.sh` | Interactive Kometa runner with library/mode selection | Manual |
 | `piboard-api.py` | PiBoard action button API server (port 5052) | Always running (systemd) |
@@ -244,7 +244,7 @@ Daily report archiving script. Checks for modified JSON/MD reports in `reports/`
 
 UMTK writes a comment-only `*_OVERLAYS.yml` when a category has no matching library items, and Kometa then refuses to load that file (`YAML Error: overlays attribute is required`). This script rewrites such placeholders (`overlays: {}`, `overlays: []`, bare `overlays:`, empty or comment-only files) with a valid overlay that matches nothing, so every overlay file referenced in `~/kometa/config/config.yml` loads cleanly and applies no artwork. UMTK overwrites the placeholder as soon as a show matches.
 
-It also strips the `RequestNeeded` label filter that TSSK hardcodes into the New Show overlays (`label.not: Coming Soon, RequestNeeded`). The label only exists when UMTK's `label_request_needed` option is enabled; while it is disabled, Kometa aborts those overlays with `Plex Error: label: RequestNeeded not found`.
+It also rewrites the `RequestNeeded` label filter that TSSK hardcodes into the New Show overlays (`label.not: Coming Soon, RequestNeeded`) and that UMTK writes into `UMTK_TV_NEW_SHOWS_OVERLAYS.yml` (bare `label.not: RequestNeeded`). The label only exists when UMTK's `label_request_needed` option is enabled; while it is disabled, Kometa aborts those overlays with `Plex Error: label: RequestNeeded not found`. Both forms are rewritten to `label.not: Coming Soon` — a label UMTK does maintain — so the overlay stays loadable and still excludes placeholder movies.
 
 #### Config keys used
 
@@ -418,14 +418,15 @@ UMTK is also the generator for every TV collection Kometa ingests (`/umtk/*.yml`
 container): `Coming Soon`, `Upcoming Seasons`, `New Season Started`, `Upcoming Episode`,
 `Upcoming Finale`, `Season Finale`, `Final Episode`, `Returning Shows`, `New Shows`. It runs at 02:00,
 before the 05:00 Kometa run, so the YAMLs are always fresh. `New Season Started`
-(`recent_days_new_season_started: 90` in `~/UMTK/config/tssk_config.yml`) lists shows whose newest
-season — season 2 or later — premiered within the last 90 days and replaces the retired
-`recently-premiered.sh` text-file list; brand-new shows are covered by TSSK `New Shows`.
+(`recent_days_new_season_started: 14` in `~/UMTK/config/tssk_config.yml`) lists shows whose newest
+season — season 2 or later — premiered within the last 14 days and replaces the retired
+`recently-premiered.sh` text-file list; brand-new shows are covered by TSSK `New Shows`, whose
+`recent_days_new_show` is set to `14` as well so the shelf, its overlays and UMTK's own window agree.
 
 Those TSSK collections are set to `sync_mode: sync` (UMTK ships `append`, which only ever adds — it
 never shrinks a shelf), so every window stays accurate: after the switch `Upcoming Seasons` dropped from
 32 accumulated items to the 8 currently in its 61-day window, `Returning Shows` 89 → 78, and the stale
-`New Shows` shelf (44 items for a 7-day window, nothing added that week) was deleted.
+`New Shows` shelf (44 accumulated items, none inside the window) was deleted.
 
 ---
 
