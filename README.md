@@ -71,7 +71,7 @@ overlay file would not load, so a missed 02:30 run heals within half an hour.
 |--------|---------|----------|
 | `healthcheck.sh` | Monitor services, disk, memory, temperature, APIs | Every 30 min |
 | `piboard-data.sh` | PiBoard data (system stats, services, last runs, network) | Every 1 min |
-| `maintenance.sh` | System updates, Docker updates, Docker prune, log rotation, diagnostics | Mondays 06:00 |
+| `maintenance.sh` | System updates (incl. Plex via `repo.plex.tv`), Docker updates/prune, log rotation, config + token validation | Mondays 06:00 |
 | `backup.sh` | Archive all configs to media drive | Sundays 01:00 |
 | `archive-reports.sh` | Copy changed reports to archive with date stamps | Daily 05:30 |
 | `library-catalog.sh` | Snapshot library contents with diff tracking | Sundays 01:30 |
@@ -167,21 +167,47 @@ Python API backend running on port 5052 as a systemd user service (`piboard-api.
 <details>
 <summary><strong>maintenance.sh</strong> — system update & cleanup</summary>
 
-Weekly system maintenance script. Runs package updates, cleans Docker, rotates logs, validates configs, and generates a diagnostic report.
+Weekly system maintenance script. Runs package updates (including an explicit Plex Media Server upgrade), Docker updates and cleanup, log rotation, config/token validation, and sends a Discord summary.
 
 #### What it does
 
-1. Package updates (`apt-get update && apt-get upgrade`)
-2. Docker cleanup (`docker image prune`, `docker container prune`)
-3. Config validation (YAML syntax check on Kometa, UMTK configs)
-4. Log rotation (compresses old logs, removes logs older than 30 days)
-5. Disk space check
-6. Sends summary notification to Discord
+1. System updates (`apt-get update && apt-get upgrade`, autoremove/autoclean, `journalctl --vacuum-time=3d`)
+2. **Plex Media Server upgrade** (`apt-get install --only-upgrade plexmediaserver`) — see below
+3. Docker container updates (pull + recreate on new images), then cleanup (`docker system prune`, `docker image prune`, container log truncation)
+4. Config validation (YAML syntax check on every Kometa config/metadata/overlay file plus UMTK and scripts configs)
+5. Plex token consistency check across Kometa, UMTK and ImageMaid
+6. Disk maintenance (removes script/Kometa/UMTK logs past their retention, reports disk usage)
+7. Sends summary notification to Discord
+
+#### Why Plex is upgraded explicitly
+
+`apt-get upgrade` alone is not enough for Plex:
+
+- the package comes from `repo.plex.tv` (its own apt origin), and `unattended-upgrades` only allows
+  Ubuntu `security`, so it never touches Plex;
+- any release that bumps a library dependency is answered with **"kept back"** — the generic upgrade
+  still returns success while the server silently stays on its install version (that is how the
+  server sat on `1.41.4` while Plex advertised `1.43.6` for months).
+
+`update_plex()` upgrades the package explicitly, logs the exact `from -> to` version, and then waits up
+to 5 min for `$PLEX_URL/identity` to answer: a schema migration answers `503` while it runs, and
+`systemctl is-active` would already report "active". Missing repo, failed upgrade, version mismatch and
+an API that never returns are all reported to Discord as errors.
+
+Requires the official repository:
+
+```bash
+deb [signed-by=/usr/share/keyrings/plexmediaserver.v2.gpg] https://repo.plex.tv/deb/ public main
+```
 
 #### Options
 
-- `--scheduled` — Run mode for cron (sends Discord notification on success/failure)
-- `--interactive` — Interactive mode with confirmation prompts
+- `--scheduled` — Run mode for cron (Mondays 06:00): fully unattended, notifies Discord on success/failure
+- `--update-plex` — Only refresh the package lists and upgrade Plex Media Server, then exit
+- `--clean-docker` — Only prune Docker (images, volumes) and truncate container logs, then exit
+- `--truncate-logs` — Only truncate Docker JSON logs >1 MB (natively rotated containers are skipped), then exit
+- `--no-discord` — Skip Discord notifications
+- No flags — Interactive menu (system updates, Docker, service restarts, disk maintenance, health/network checks, validation)
 
 </details>
 
@@ -389,7 +415,7 @@ Menu-driven interface for running [Kometa](https://github.com/Kometa-Team/Kometa
 # Episode gaps (Sundays 03:00)
 0 3 * * 0 bash ~/kometa/scripts/episode-gaps.sh --quiet
 
-# Scheduled maintenance (Mondays 06:00)
+# Scheduled maintenance, incl. Plex Media Server upgrade (Mondays 06:00)
 0 6 * * 1 bash ~/kometa/scripts/maintenance.sh --scheduled
 
 # Encode queue (1st of month 04:00)

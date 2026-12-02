@@ -6,19 +6,21 @@ if [[ "$1" == "-h" || "$1" == "--help" ]]; then
     cat <<'HELP'
 Media Server Maintenance — Interactive maintenance menu for the Plex stack.
 
-Usage: maintenance.sh [-h|--help] [--scheduled] [--truncate-logs] [--clean-docker] [--no-discord]
+Usage: maintenance.sh [-h|--help] [--scheduled] [--update-plex] [--truncate-logs] [--clean-docker] [--no-discord]
 
 Options:
   -h, --help        Show this help message
-  --scheduled       Run unattended scheduled maintenance (system updates,
-                    Docker updates, config validation, token check, disk cleanup)
+  --scheduled       Run unattended scheduled maintenance (system updates incl. Plex
+                    Media Server, Docker updates, config validation, token check,
+                    disk cleanup)
+  --update-plex     Only refresh the package lists and upgrade Plex Media Server
   --truncate-logs   Truncate Docker container JSON logs (>1MB) without interactive prompts
                     (containers with native max-size rotation are skipped)
   --clean-docker    Prune Docker dangling images, unused volumes, and truncate logs
   --no-discord      Skip Discord notifications
 
-Interactive menu includes: system updates, Docker management, service restarts,
-disk maintenance, health checks, network diagnostics, config validation.
+Interactive menu includes: system updates (incl. Plex), Docker management, service
+restarts, disk maintenance, health checks, network diagnostics, config validation.
 HELP
     exit 0
 fi
@@ -86,10 +88,92 @@ init_logging() {
 
 SCRIPT_NAME="maintenance.sh"
 
+# Plex ships its Debian package and its systemd unit under the same name. The unit is
+# configurable (services.plex) because of the drop-in override, the package is not.
+PLEX_PACKAGE="plexmediaserver"
+
 # Local notification wrapper
 notify() {
     local message="$1" status="$2"
     discord_notify "$status" "$( [ "$status" = "error" ] && echo "❌" || echo "✅") $message"
+}
+
+# Plex Media Server update (explicit, because apt's generic upgrade cannot be trusted with it)
+#
+# The Plex .deb comes from repo.plex.tv and carries its own origin, so unattended-upgrades
+# never touches it (Allowed-Origins only lists Ubuntu security). And whenever a release
+# bumps a library dependency, `apt-get upgrade` answers "kept back" and silently leaves the
+# server at its install version - which is how jarvis stayed on 1.41.4 while Plex advertised
+# 1.43.6 for months. `install --only-upgrade` resolves those dependencies and gives us the
+# exact from -> to versions to log and notify.
+update_plex() {
+    echo "---- PLEX MEDIA SERVER UPDATE ----"
+
+    if ! grep -qE '^deb[[:space:]].*plex\.tv' /etc/apt/sources.list.d/*.list 2>/dev/null; then
+        echo "[✗] Plex repository missing from /etc/apt/sources.list.d - cannot update"
+        echo "    Expected: deb [signed-by=/usr/share/keyrings/plexmediaserver.v2.gpg] https://repo.plex.tv/deb/ public main"
+        notify "Plex update skipped: repo.plex.tv is missing from the apt sources" "error"
+        return 1
+    fi
+
+    local installed candidate
+    installed=$(dpkg-query -W -f='${Version}' "$PLEX_PACKAGE" 2>/dev/null)
+    candidate=$(apt-cache policy "$PLEX_PACKAGE" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
+
+    if [ -z "$installed" ] || [ -z "$candidate" ] || [ "$candidate" == "(none)" ]; then
+        echo "[✗] Could not resolve Plex versions (installed='${installed}' candidate='${candidate}')"
+        notify "Plex update check failed: no candidate version from repo.plex.tv" "error"
+        return 1
+    fi
+
+    if [ "$installed" == "$candidate" ]; then
+        echo "[✓] Plex Media Server already current ($installed)"
+        return 0
+    fi
+
+    echo "[↑] Upgrading Plex Media Server: $installed -> $candidate"
+
+    # The .deb post-install script restarts the unit itself; remember whether it was
+    # running at all so a deliberately stopped server is not started behind our back.
+    local was_active=false
+    systemctl is-active --quiet "$PLEX_SERVICE" && was_active=true
+
+    if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y "$PLEX_PACKAGE"; then
+        echo "[✗] Plex upgrade $installed -> $candidate failed"
+        notify "Plex upgrade FAILED: $installed -> $candidate" "error"
+        return 1
+    fi
+
+    local updated
+    updated=$(dpkg-query -W -f='${Version}' "$PLEX_PACKAGE" 2>/dev/null)
+    if [ "$updated" != "$candidate" ]; then
+        echo "[✗] Plex reports $updated after the upgrade, expected $candidate"
+        notify "Plex upgrade incomplete: running $updated, expected $candidate" "error"
+        return 1
+    fi
+
+    # A failed schema migration can leave the unit "active" while it refuses connections,
+    # so wait for the HTTP endpoint (max 5 min - a schema bump on a large library is slow)
+    # instead of trusting systemctl.
+    local waited=0
+    while [ "$waited" -lt 300 ]; do
+        if curl -fsS --max-time 5 -o /dev/null "$PLEX_URL/identity"; then
+            echo "[✓] Plex updated to $updated and answering on $PLEX_URL"
+            notify "Plex updated: $installed -> $updated" "success"
+            return 0
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+
+    if $was_active; then
+        echo "[✗] Plex upgraded to $updated but the API did not answer within 300s"
+        notify "Plex upgraded to $updated but the API is not responding - check the service" "error"
+        return 1
+    fi
+
+    echo "[✓] Plex updated to $updated (service was inactive before the upgrade)"
+    return 0
 }
 
 # System maintenance
@@ -111,6 +195,12 @@ system_maintenance() {
         success=false
     fi
     
+    # Plex is upgraded explicitly rather than left to the generic upgrade above - see
+    # update_plex() for why a "kept back" package would otherwise freeze the server.
+    if $success; then
+        update_plex
+    fi
+
     # Cleanup
     if $success; then
         sudo apt-get autoremove -y
@@ -665,6 +755,19 @@ show_main_menu() {
 ######## MAIN ########
 
 # Standalone modes
+# Plex only: same step the scheduled run performs, for an on-demand update
+if [[ "$1" == "--update-plex" ]]; then
+    init_logging
+    echo "Refreshing package lists..."
+    if ! sudo apt-get update -y; then
+        echo "ERROR: Failed to refresh package lists"
+        notify "Plex update aborted: package list refresh failed" "error"
+        exit 1
+    fi
+    update_plex
+    exit $?
+fi
+
 if [[ "$1" == "--truncate-logs" ]]; then
     init_logging
     truncate_container_logs
