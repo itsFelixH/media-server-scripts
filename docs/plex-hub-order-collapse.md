@@ -39,8 +39,20 @@ Diagnosis is easy: the request succeeds, the log says "moved", the order never m
 Things that do **not** help: re-running Kometa, restarting Plex, toggling `promotedToOwnHome`, or
 deleting and re-promoting the hub. They reproduce (or worsen) the same collapsed numbers.
 
-**The fix.** Renumber `hub_templates."order"` with evenly spaced values in the desired sequence, then
-restart Plex. Bisection has room again and every subsequent Kometa run keeps the order stable.
+**The fix.** Two parts: stop Kometa from re-driving the ordering, and renumber the rows once.
+
+`settings.auto_sort_hubs` in `~/kometa/config/config.yml` must stay **blank**. While it is set
+(`sort_title`, `alpha`, `configured`, …) `kometa.py` calls `sort_collection_hubs` on *every* untargeted
+full run — the nightly 05:00 run included — and that function chain-moves every collection hub
+(`PUT /hubs/sections/<key>/manage/<id>/move?after=<previous hub>`), so ~20 chained bisections halve the
+gaps of a band until the values tie. Measured 2026-12-02: a band freshly renumbered to `1100 … 1775`
+came out of one run as 18 rows on `1092.76` and two on `1050`. With the key blank the *Sorting
+Recommendation Hubs* block disappears from the log entirely and Plex keeps whatever `"order"` values the
+table holds.
+
+Then renumber `hub_templates."order"` with evenly spaced values in the desired sequence and restart Plex.
+Re-run it whenever collection sort titles change — it reads `metadata_items.title_sort`, so the
+`+NN_NN_…` prefixes stay the single source of truth for both the library grid and the Home rows.
 
 Stop Plex first (it rewrites the table on shutdown), back up the library DB, then let SQLite generate
 one `UPDATE` per custom hub in `title_sort` order, spread across a free band — here `1100 … 1775`
@@ -50,35 +62,67 @@ inside the 1000 (*Continue Watching*) … 2000 (*Recently Released*) range Movie
 DB="/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db"
 
 sudo systemctl stop plexmediaserver
-sudo sqlite3 "$DB" ".backup '$DB-huborder-$(date +%Y%m%d-%H%M%S).db'"
+sudo sqlite3 "$DB" ".backup \"$DB-huborder-$(date +%Y%m%d-%H%M%S).db\""
 
-# generate the statements (review before applying)
-sudo sqlite3 "$DB" <<'SQL' | tee /tmp/hub-order.sql
-SELECT printf('UPDATE hub_templates SET "order" = %.4f WHERE identifier = ''%s'';',
-              low + (rn - 1) * ((high - low) / (total - 1)), identifier)
-  FROM (SELECT h.identifier,
-               ROW_NUMBER() OVER (ORDER BY c.title_sort, c.title) AS rn,
-               COUNT(*) OVER () AS total,
-               1100.0 AS low, 1775.0 AS high          -- band to spread into
-          FROM hub_templates h
-          JOIN metadata_items c
-            ON h.identifier = 'custom.collection.' || h.section || '.' || c.id
-         WHERE h.section = 4                        -- 4 = Movies, 5 = TV Shows
-           AND h.identifier LIKE 'custom.collection.%')
- ORDER BY rn;
+cat > /tmp/hub-order.sql <<'SQL'
+-- Movies (section 4): 1100 … 1775, inside the 1000 Continue Watching … 2000 Recently Released gap
+CREATE TEMP TABLE neworder_movies AS
+SELECT h.identifier AS identifier,
+       1100.0 + (ROW_NUMBER() OVER (ORDER BY c.title_sort, c.title) - 1)
+              * ((1775.0 - 1100.0) / (COUNT(*) OVER () - 1)) AS new_order
+  FROM hub_templates h
+  JOIN metadata_items c ON h.identifier = 'custom.collection.' || h.section || '.' || c.id
+ WHERE h.section = 4 AND h.identifier LIKE 'custom.collection.%';
+
+-- TV Shows (section 5): -16250 … 250, below the built-in TV hubs (which start at 1000)
+CREATE TEMP TABLE neworder_tv AS
+SELECT h.identifier AS identifier,
+       -16250.0 + (ROW_NUMBER() OVER (ORDER BY c.title_sort, c.title) - 1)
+                 * ((250.0 - -16250.0) / (COUNT(*) OVER () - 1)) AS new_order
+  FROM hub_templates h
+  JOIN metadata_items c ON h.identifier = 'custom.collection.' || h.section || '.' || c.id
+ WHERE h.section = 5 AND h.identifier LIKE 'custom.collection.%';
+
+UPDATE hub_templates
+   SET "order" = (SELECT new_order FROM neworder_movies
+                   WHERE neworder_movies.identifier = hub_templates.identifier)
+ WHERE identifier IN (SELECT identifier FROM neworder_movies);
+
+UPDATE hub_templates
+   SET "order" = (SELECT new_order FROM neworder_tv
+                   WHERE neworder_tv.identifier = hub_templates.identifier)
+ WHERE identifier IN (SELECT identifier FROM neworder_tv);
 SQL
+
+# optional dry run against a copy so Plex can stay up while you eyeball the result
+sudo sqlite3 "$DB" ".backup /tmp/dbpreview.db"
+sudo sqlite3 /tmp/dbpreview.db < /tmp/hub-order.sql
+sudo sqlite3 -column /tmp/dbpreview.db 'SELECT h.section, printf("%.2f", h."order"), c.title_sort
+  FROM hub_templates h
+  JOIN metadata_items c ON h.identifier = "custom.collection." || h.section || "." || c.id
+ WHERE h.identifier LIKE "custom.collection.%"
+ ORDER BY h.section, h."order";'
 
 sudo sqlite3 "$DB" < /tmp/hub-order.sql     # apply
 sudo systemctl start plexmediaserver
 ```
 
-Check `/tmp/hub-order.sql` before applying: one statement per collection, ascending values, in
-`+NN_NN_…` order, none outside the band. Use a band the built-in rows leave free — Movies sit between
-1000 and 2000, TV's hubs live below its built-ins (hence the negative values `-16250 … 250`).
+Check the dry-run output before applying: one row per collection, ascending values in `+NN_NN_…` order,
+none outside its band. Use a band the built-in rows leave free — Movies sit between 1000 and 2000, TV's
+hubs live below its built-ins (hence the negative values `-16250 … 250`). After applying, prove there are
+no ties and then prove stability:
+
+```bash
+sudo sqlite3 -column "$DB" 'SELECT section, COUNT(*) AS hubs, COUNT(DISTINCT "order") AS values,
+  printf("%.2f", MIN("order")), printf("%.2f", MAX("order"))
+  FROM hub_templates WHERE identifier LIKE "custom.collection.%" GROUP BY section;'
+# expect hubs = values (20/20 Movies, 22/22 TV on 2026-12-02) and MIN/MAX inside the band
+
+docker exec kometa python kometa.py -r -is 2>&1 | grep -c "Sorting Recommendation Hubs"   # expect 0
+```
 
 A helper script (`fix-hub-order.sh`) used to automate exactly this; it was retired 2026-12-02 because
-the renumber is a one-off repair rather than routine maintenance, so the recipe above is the manual
-equivalent.
+the renumber is a manual repair rather than a scheduled job, so the recipe above is the equivalent.
 
 **Two orderings, two different values.** The library screen and the Home screen do *not* read the same
 column, which is why one can look right while the other is scrambled:
@@ -86,7 +130,7 @@ column, which is why one can look right while the other is scrambled:
 | Screen | Ordered by | Written by |
 |---|---|---|
 | Library → *Collections* grid, and the collection rows of the *Recommended* tab | `metadata_items.title_sort` | Kometa `sort_title` |
-| Plex Home rows, *Manage Recommendations* | `hub_templates."order"` | Plex (bisection), driven by Kometa's `auto_sort_hubs` |
+| Plex Home rows, *Manage Recommendations* | `hub_templates."order"` | the renumber recipe above (`auto_sort_hubs` left blank); Plex bisection on manual drag-and-drop only |
 
 The library grid needs no maintenance: this PMS build has no collection-sort preference
 (`/library/sections/<key>/prefs` returns no `collectionSort`, and `view_settings` is empty), and Plex
@@ -117,9 +161,15 @@ Rows sharing an `"order"` value are the ones that cannot be ordered reliably.
 only 13 distinct values, ten of them tied at `-11680.2597045899`, which is why *New Season Started* and
 *Returning Shows* kept swapping places. Renumbering Movies to `1047.619048 … 1952.380952` inside the
 1000 (*Continue Watching*) … 2000 (*Recently Released*) band, and TV to `-16250 … 250` below its
-built-in rows (1000+), fixed both the Home block and *Manage Recommendations*, and the following
-Kometa runs returned the same order instead of scrambling it. Re-check with the `hub_templates` query
-above if rows start drifting: ties show up as repeated `"order"` values.
+built-in rows (1000+), fixed both screens — but only until the next Kometa run.
+
+That second half was measured on 2026-12-02, after the collection `sort_title`s were reworked: one full
+`kometa.py -r -is` run with `auto_sort_hubs: sort_title` turned the fresh `1100 … 1775` band (20 distinct
+values) into 15 ties at `1191.96`, and a second run turned a re-applied band into 18 ties at `1092.76`.
+`settings.auto_sort_hubs` is therefore left blank, which removes the *Sorting Recommendation Hubs* block
+from the log; a run after the renumber now leaves `1100.00 … 1775.00` (20/20 distinct) and
+`-16250.00 … 250.00` (22/22) untouched. Re-check with the `hub_templates` query above if rows start
+drifting: ties show up as repeated `"order"` values.
 
 **Related.** [`kometa-plex-emoji-collection-removal-bug.md`](kometa-plex-emoji-collection-removal-bug.md)
 covers a separate Plex-side quirk with emoji collection titles.
