@@ -125,8 +125,12 @@ PLAN_FILE="$(mktemp /tmp/fix-hub-order.XXXXXX.plan)"
 # parsed options and the config environment intact.
 if [ "$EUID" -ne 0 ]; then
     rm -f "$SQL_TMP" "$PLAN_FILE"
-    echo "Elevating with sudo (Plex is stopped to write the library DB)..."
-    exec sudo -E bash "$0" "${ORIG_ARGS[@]}"
+    if [ "$APPLY" = true ]; then
+        echo "Elevating with sudo (Plex is stopped to write the library DB)..."
+    else
+        echo "Elevating with sudo (the library DB is root-only; nothing is written)..."
+    fi
+    exec sudo bash "$0" "${ORIG_ARGS[@]}"
 fi
 
 cleanup() {
