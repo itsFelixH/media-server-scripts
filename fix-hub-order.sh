@@ -179,10 +179,10 @@ hub_rows() {
 
 plan_section() {
     # Print one plan row per custom hub: section|identifier|old order|new order
-    local sec="$1" ident od home title lo="" hi="" below="" above=""
+    local sec="$1" ident od home lo="" hi="" below="" above=""
     local -A CURRENT=() IS_HUB=()
-    local -a BUILTIN=() ORDERED=() TITLES=()
-    local n i val line
+    local -a BUILTIN=() ORDERED=()
+    local n i val
 
     while IFS='|' read -r ident od home; do
         [ -z "$ident" ] && continue
@@ -196,23 +196,19 @@ plan_section() {
         fi
     done < <(hub_rows "$sec")
 
+    # Collection ratingKeys in sort_title order, read from Plex rather than the DB
     local -a COLLECTIONS=()
-    while IFS=$'\t' read -r ident title; do
+    while read -r ident; do
         [ -z "$ident" ] && continue
-        COLLECTIONS+=("$ident"$'\t'"$title")
+        COLLECTIONS+=("$ident")
     done < <(curl -s "${PLEX_HDR[@]}" \
         "$PLEX_URL/library/sections/$sec/collections?X-Plex-Container-Size=500" \
         | jq -r --arg p "custom.collection.$sec." \
-            '.MediaContainer.Metadata | sort_by(.titleSort)[] | $p + (.ratingKey|tostring) + "\t" + .title' 2>/dev/null)
+            '.MediaContainer.Metadata | sort_by(.titleSort // .title)[] | $p + (.ratingKey|tostring)' 2>/dev/null)
 
     # Target order: collections sorted by sort_title, restricted to existing hubs
-    for line in "${COLLECTIONS[@]}"; do
-        ident="${line%%$'\t'*}"
-        title="${line#*$'\t'}"
-        if [ -n "${IS_HUB[$ident]}" ]; then
-            ORDERED+=("$ident")
-            TITLES+=("$title")
-        fi
+    for ident in "${COLLECTIONS[@]}"; do
+        [ -n "${IS_HUB[$ident]}" ] && ORDERED+=("$ident")
     done
 
     n=${#ORDERED[@]}
@@ -315,6 +311,16 @@ for want in "${SECTION_ARGS[@]}"; do
         exit 1
     fi
 done
+
+# "4" and "Movies" resolve to the same key; plan each section once.
+UNIQUE=()
+declare -A SEEN_SEC=()
+for sec in "${RESOLVED[@]}"; do
+    [ -n "${SEEN_SEC[$sec]}" ] && continue
+    SEEN_SEC[$sec]=1
+    UNIQUE+=("$sec")
+done
+RESOLVED=("${UNIQUE[@]}")
 
 : > "$PLAN_FILE"
 for sec in "${RESOLVED[@]}"; do
