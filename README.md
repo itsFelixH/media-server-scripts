@@ -536,10 +536,12 @@ through the public `*` CNAME to the WAN IP, where Traefik answers `403`.
   further move is computed from a meaningless neighbour. Kometa logged `Hub Moved: …` for all 20 hubs
   while Home and *Manage Recommendations* kept a wrong order that survived re-runs, a Plex restart and
   hub re-promotion. TV (section 5) still had distinct values and sorted correctly — that asymmetry is
-  the tell. **Fixed 2026-12-02** by renumbering the 20 rows to `1100 … 1775` in `sort_title` order; the
-  next Kometa run reproduced the same order instead of scrambling it. If it recurs, renumber
-  `hub_templates."order"` by hand — the SQL recipe is in
-  [`docs/plex-hub-order-collapse.md`](docs/plex-hub-order-collapse.md).
+  the tell. **Fixed 2026-12-02** by blanking `settings.auto_sort_hubs` (Kometa chain-moves every hub on
+  every full run, so a freshly renumbered band collapses again inside a single run) and renumbering
+  `hub_templates."order"` to `1100 … 1775` (Movies) and `-16250 … 250` (TV) in `sort_title` order; later
+  Kometa runs leave both bands untouched. The SQL recipe and verification queries live in
+  [`docs/plex-hub-order-collapse.md`](docs/plex-hub-order-collapse.md) — re-run it after changing any
+  collection `sort_title`.
 
 - **Kometa could not remove items from emoji-named Plex collections** — Plex `1.41.4.9463`, Kometa
   `nightly`. Runs logged `N Movie Removed` / `N Show Removed`, but Plex kept the items, so collections
