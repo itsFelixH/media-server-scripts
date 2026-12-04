@@ -605,6 +605,7 @@ plex-vs-arrs|$WEEKLY_STALE_MIN|Plex vs ARRs comparison
 maintenance|$WEEKLY_STALE_MIN|Scheduled maintenance
 archive-reports|$THRESH_TASK_STALE_MIN|Archive reports
 fix-umtk-overlays|$THRESH_TASK_STALE_MIN|UMTK overlay repair
+paperless-backup|$THRESH_TASK_STALE_MIN|Paperless backup
 encode-queue|$MONTHLY_STALE_MIN|Encode queue report
 storage-report|$MONTHLY_STALE_MIN|Storage report
 EOF
@@ -678,6 +679,18 @@ else
         if [ "$floppy_dump_age_h" -gt 36 ]; then
             WARNINGS+=("Floppy internal PostgreSQL dump is ${floppy_dump_age_h}h old")
         fi
+    fi
+fi
+
+# Paperless-ngx writes its own nightly pg_dump + exporter mirror to the HDD;
+# it is independent of the weekly config archive and must never go stale.
+latest_paperless_dump=$(ls -t /mnt/Media/backups/paperless-ngx/db-*.sql.gz 2>/dev/null | head -1)
+if [ -z "$latest_paperless_dump" ]; then
+    WARNINGS+=("Paperless has no DB dump in /mnt/Media/backups/paperless-ngx")
+else
+    paperless_dump_age_h=$(( ( $(date +%s) - $(stat -c %Y "$latest_paperless_dump" 2>/dev/null || date +%s) ) / 3600 ))
+    if [ "$paperless_dump_age_h" -gt 36 ]; then
+        WARNINGS+=("Paperless DB dump is ${paperless_dump_age_h}h old")
     fi
 fi
 
