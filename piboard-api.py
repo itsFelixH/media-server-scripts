@@ -98,6 +98,11 @@ COMPOSE_DIR_OVERRIDES = {
     "netbird-server": "~/docker/netbird",
     "netbird-dashboard": "~/docker/netbird",
     "netbird-traefik": "~/docker/netbird",
+    "paperless-webserver": "~/docker/paperless-ngx",
+    "paperless-db": "~/docker/paperless-ngx",
+    "paperless-broker": "~/docker/paperless-ngx",
+    "paperless-gotenberg": "~/docker/paperless-ngx",
+    "paperless-tika": "~/docker/paperless-ngx",
     "floppy-redis": None,
 }
 
@@ -249,6 +254,13 @@ ALLOWED_TASKS = {
         "description": "Restart Floppy",
         "category": "docker",
     },
+    "restart-paperless": {
+        "type": "command",
+        "command": "docker compose restart",
+        "cwd": "paperless-ngx",
+        "description": "Restart Paperless",
+        "category": "docker",
+    },
     "restart-piboard-api": {
         "description": "Restart PiBoard API Sidecar",
         "type": "command",
@@ -369,6 +381,13 @@ ALLOWED_TASKS = {
         "command": "docker compose pull && docker compose up -d",
         "cwd": "floppy",
         "description": "Update Floppy",
+        "category": "docker",
+    },
+    "update-paperless": {
+        "type": "command",
+        "command": "docker compose pull && docker compose up -d",
+        "cwd": "paperless-ngx",
+        "description": "Update Paperless",
         "category": "docker",
     },
     "update-piboard": {
@@ -607,7 +626,9 @@ LOGGABLE_CONTAINERS = [
     "kometa", "umtk", "imagemaid", "floppy", "piboard", "floppy-redis",
     "radarr", "sonarr", "bazarr", "aura", "homeboard", "calendar-bot",
     "homeassistant", "matter-server", "music-assistant", "otbr", "isponsorblocktv",
-    "netbird-server", "netbird-dashboard", "netbird-traefik"
+    "netbird-server", "netbird-dashboard", "netbird-traefik",
+    "paperless-webserver", "paperless-db", "paperless-broker",
+    "paperless-gotenberg", "paperless-tika"
 ]
 
 # Log file sources (non-docker)
@@ -716,6 +737,7 @@ TASK_LOG_SOURCES = {
     "restart-umtk": "umtk",
     "restart-imagemaid": "imagemaid",
     "restart-floppy": "floppy",
+    "restart-paperless": "paperless-webserver",
     "restart-piboard": "piboard",
     "restart-aura": "aura",
     "plex-restart": "plex",

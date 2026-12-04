@@ -96,6 +96,7 @@ services:
   http_probes:
     - bazarr|http://localhost:6767/|200,302|issue|container:bazarr|local
     - umtk|http://localhost:2120/|200,302|warning|container:umtk|local
+    - paperless|http://localhost:8010/accounts/login/|200|issue|container:paperless-webserver|local
     # A UI served by the internal HTTPS ingress is probed by hostname, not port
     - netbird-dashboard|https://netbird.felix-ho.de/|200,302|warning|container:netbird-traefik|local
     # End-to-end ingress: Traefik -> edge (Caddy) -> host port, the hop every
@@ -115,6 +116,12 @@ services:
     - netbird-traefik
     # Internal ingress (Caddy) in front of every *.felix-ho.de hostname
     - edge
+    # Paperless-ngx document management stack (5 containers, web UI on port 8010)
+    - paperless-webserver
+    - paperless-db
+    - paperless-broker
+    - paperless-gotenberg
+    - paperless-tika
 
 
 ################################################################################
