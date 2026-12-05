@@ -11,7 +11,7 @@ Health Check — Silent automated health check for the media server stack.
 Usage: healthcheck.sh [-h|--help] [--no-discord]
 
 Checks systemd services, Docker containers, disk/memory/temperature,
-Plex connectivity, API endpoints, and scheduled task recency.
+Plex connectivity & remote access, API endpoints, and scheduled task recency.
 
 Features:
   - Auto-restarts Docker containers that are down
@@ -359,6 +359,24 @@ if [ "$PLEX_DOWN" = false ] && [ -n "$PLEX_TOKEN" ]; then
     plex_resp=$(curl -s --max-time 5 -o /dev/null -w "%{http_code}" "$PLEX_URL/library/sections?X-Plex-Token=$PLEX_TOKEN")
     if [ "$plex_resp" == "401" ]; then
         ISSUES+=("Plex token is invalid (401 Unauthorized)")
+    fi
+fi
+
+# Check Plex remote access (external reachability via the forwarded port). The
+# /myplex/account endpoint reports the mapping Plex.tv sees for this server; an
+# empty mappingError is the "fully accessible outside your network" state, while
+# a non-empty value (e.g. "unreachable", "not_mapped") means remote clients
+# cannot connect through the forwarded port.
+if [ "$PLEX_DOWN" = false ] && [ -n "$PLEX_TOKEN" ]; then
+    plex_remote=$(curl -s --max-time 8 -H "X-Plex-Token: $PLEX_TOKEN" -H "Accept: application/json" "$PLEX_URL/myplex/account" 2>/dev/null)
+    mapping_error=$(echo "$plex_remote" | jq -r '.MyPlex.mappingError // empty' 2>/dev/null)
+    mapping_state=$(echo "$plex_remote" | jq -r '.MyPlex.mappingState // empty' 2>/dev/null)
+    if [ -z "$plex_remote" ]; then
+        WARNINGS+=("Plex remote access status could not be determined (myplex API unreachable)")
+    elif [ -n "$mapping_error" ]; then
+        ISSUES+=("Plex remote access unreachable from outside (mappingError: $mapping_error)")
+    elif [ "$mapping_state" != "mapped" ]; then
+        WARNINGS+=("Plex remote access not mapped (mappingState: ${mapping_state:-unknown})")
     fi
 fi
 
