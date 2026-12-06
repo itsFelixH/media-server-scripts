@@ -254,6 +254,13 @@ ALLOWED_TASKS = {
         "description": "Restart Floppy",
         "category": "docker",
     },
+    "restart-erugo": {
+        "type": "command",
+        "command": "docker compose restart",
+        "cwd": "erugo",
+        "description": "Restart Accio (Erugo)",
+        "category": "docker",
+    },
     "restart-paperless": {
         "type": "command",
         "command": "docker compose restart",
@@ -381,6 +388,13 @@ ALLOWED_TASKS = {
         "command": "docker compose pull && docker compose up -d",
         "cwd": "floppy",
         "description": "Update Floppy",
+        "category": "docker",
+    },
+    "update-erugo": {
+        "type": "command",
+        "command": "docker compose pull && docker compose up -d",
+        "cwd": "erugo",
+        "description": "Update Accio (Erugo)",
         "category": "docker",
     },
     "update-paperless": {
@@ -623,8 +637,8 @@ ALLOWED_TASKS = {
 
 # Containers that support log viewing
 LOGGABLE_CONTAINERS = [
-    "kometa", "umtk", "imagemaid", "floppy", "piboard", "floppy-redis",
-    "radarr", "sonarr", "bazarr", "aura", "homeboard", "calendar-bot",
+    "kometa", "umtk", "imagemaid", "floppy", "piboard", "floppy-redis", "erugo",
+    "radarr", "sonarr", "bazarr", "tautulli", "aura", "homeboard", "calendar-bot",
     "homeassistant", "matter-server", "music-assistant", "otbr", "isponsorblocktv",
     "netbird-server", "netbird-dashboard", "netbird-traefik",
     "paperless-webserver", "paperless-db", "paperless-broker",
@@ -740,6 +754,7 @@ TASK_LOG_SOURCES = {
     "restart-paperless": "paperless-webserver",
     "restart-piboard": "piboard",
     "restart-aura": "aura",
+    "restart-erugo": "erugo",
     "plex-restart": "plex",
     "plex-clean": "plex",
     "plex-scan": "plex",
