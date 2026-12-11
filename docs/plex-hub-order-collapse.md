@@ -74,11 +74,13 @@ SELECT h.identifier AS identifier,
   JOIN metadata_items c ON h.identifier = 'custom.collection.' || h.section || '.' || c.id
  WHERE h.section = 4 AND h.identifier LIKE 'custom.collection.%';
 
--- TV Shows (section 5): -16250 … 250, below the built-in TV hubs (which start at 1000)
+-- TV Shows (section 5): 1100 … 1900, inside the same 1000 … 2000 gap Movies uses. TV's built-in rows
+-- also start at 1000 (Continue Watching), so a band *below* 1000 puts every custom row above Continue
+-- Watching and leaves it as the very last row of the library.
 CREATE TEMP TABLE neworder_tv AS
 SELECT h.identifier AS identifier,
-       -16250.0 + (ROW_NUMBER() OVER (ORDER BY c.title_sort, c.title) - 1)
-                 * ((250.0 - -16250.0) / (COUNT(*) OVER () - 1)) AS new_order
+       1100.0 + (ROW_NUMBER() OVER (ORDER BY c.title_sort, c.title) - 1)
+                * ((1900.0 - 1100.0) / (COUNT(*) OVER () - 1)) AS new_order
   FROM hub_templates h
   JOIN metadata_items c ON h.identifier = 'custom.collection.' || h.section || '.' || c.id
  WHERE h.section = 5 AND h.identifier LIKE 'custom.collection.%';
@@ -108,15 +110,16 @@ sudo systemctl start plexmediaserver
 ```
 
 Check the dry-run output before applying: one row per collection, ascending values in `+NN_NN_…` order,
-none outside its band. Use a band the built-in rows leave free — Movies sit between 1000 and 2000, TV's
-hubs live below its built-ins (hence the negative values `-16250 … 250`). After applying, prove there are
-no ties and then prove stability:
+none outside its band. Use a band the built-in rows leave free: **both** sections keep their custom rows
+in `1100 … 1900`, inside the 1000 (*Continue Watching*) … 2000 (*Recently Released*) gap, so the curated
+rows come after Continue Watching and still before the remaining built-ins. After applying, prove there
+are no ties and then prove stability:
 
 ```bash
 sudo sqlite3 -column "$DB" 'SELECT section, COUNT(*) AS hubs, COUNT(DISTINCT "order") AS values,
   printf("%.2f", MIN("order")), printf("%.2f", MAX("order"))
   FROM hub_templates WHERE identifier LIKE "custom.collection.%" GROUP BY section;'
-# expect hubs = values (20/20 Movies, 22/22 TV on 2026-12-02) and MIN/MAX inside the band
+# expect hubs = values (22/22 in both sections since 2026-12-11) and MIN/MAX inside the band
 
 docker exec kometa python kometa.py -r -is 2>&1 | grep -c "Sorting Recommendation Hubs"   # expect 0
 ```
@@ -163,13 +166,29 @@ only 13 distinct values, ten of them tied at `-11680.2597045899`, which is why *
 1000 (*Continue Watching*) … 2000 (*Recently Released*) band, and TV to `-16250 … 250` below its
 built-in rows (1000+), fixed both screens — but only until the next Kometa run.
 
+> **Fixed again 2026-12-11.** The TV band was still negative from that first repair, which is why
+> *Continue Watching* (`tv.inprogress.5`, `"order"` = 1000) sat **last** in the TV library while it sat
+> **first** in Movies: all 22 custom TV rows (`-16250 … 250`) sorted above it. Both sections are now
+> renumbered into `1100 … 1900` (`1100 + i × 38.095`) with Plex stopped, so *Continue Watching* is row 1
+> in both libraries, followed by the collections in `title_sort` order. The built-ins keep
+> `1000 / 2000 / 3000 …`, so a custom band must stay strictly inside 1000 … 2000 — never below 1000.
+>
+> Two things to remember when the rows look wrong again:
+>
+> - **New collections land outside the band.** Plex appends a freshly created hub at a high value
+>   (*Mind-Bending* and *Netflix* arrived at `10000` / `11000`, i.e. after every built-in row) until the
+>   renumber absorbs them. Re-run it after adding collections, not only after changing sort titles.
+> - **A Plex restart refreshes `hub_templates.title` from `metadata_items.title`.** After the restart on
+>   2026-12-11 the cached titles lost their stale emoji prefixes (`🗓️ New Movies` → `New Movies`);
+>   the `"order"` values were untouched.
+
 That second half was measured on 2026-12-02, after the collection `sort_title`s were reworked: one full
 `kometa.py -r -is` run with `auto_sort_hubs: sort_title` turned the fresh `1100 … 1775` band (20 distinct
 values) into 15 ties at `1191.96`, and a second run turned a re-applied band into 18 ties at `1092.76`.
 `settings.auto_sort_hubs` is therefore left blank, which removes the *Sorting Recommendation Hubs* block
-from the log; a run after the renumber now leaves `1100.00 … 1775.00` (20/20 distinct) and
-`-16250.00 … 250.00` (22/22) untouched. Re-check with the `hub_templates` query above if rows start
-drifting: ties show up as repeated `"order"` values.
+from the log; a run after the renumber now leaves `1100.00 … 1900.00` (22/22 distinct in both sections)
+untouched. Re-check with the `hub_templates` query above if rows start drifting: ties show up as repeated
+`"order"` values.
 
 **Related.** [`kometa-plex-emoji-collection-removal-bug.md`](kometa-plex-emoji-collection-removal-bug.md)
 covers a separate Plex-side quirk with emoji collection titles.

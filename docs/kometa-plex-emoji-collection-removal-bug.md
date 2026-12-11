@@ -34,6 +34,23 @@ works for every add *and* remove.
 The rename also rewrites the `collection` tag on every member item, which is why removals start
 working immediately afterwards — no rebuild of the collections is needed.
 
+> **Correction (measured 2026-12-11).** The sentence above is not universally true. Renaming
+> `New Season Started` → `New Season Released` (collection ratingKey `30482`, 2 members) with the same
+> `PUT /library/sections/5/all?type=18&id=30482&title.value=New%20Season%20Released&title.locked=1`
+> changed the collection title only: both members still carried `New Season Started` in their
+> `Collection` array afterwards. Left like that, every later *removal* from the renamed collection would
+> have hit a tag that no longer matches the collection name — the same silent no-op as the emoji bug.
+> The tags had to be rewritten explicitly, keeping the other tag (`Returning Shows`):
+>
+> ```bash
+> curl -s -X PUT "$PLEX_URL/library/metadata/16839?collection.locked=0\
+> &collection%5B0%5D.tag.tag=New%20Season%20Released\
+> &collection%5B1%5D.tag.tag=Returning%20Shows" -H "X-Plex-Token: $PLEX_TOKEN"
+> ```
+>
+> Treat a rename as two steps: rename the collection, then read every member's `Collection` array back
+> and fix the ones that still show the old name, before the next Kometa run.
+
 **Verification** (collections-only run, `kometa.py --run --collections-only`)
 
 | Collection | Before | After |

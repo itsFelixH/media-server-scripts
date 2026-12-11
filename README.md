@@ -577,6 +577,16 @@ through the public `*` CNAME to the WAN IP, where Traefik answers `403`.
   [`docs/plex-hub-order-collapse.md`](docs/plex-hub-order-collapse.md) — re-run it after changing any
   collection `sort_title`.
 
+- **`Continue Watching` was the last row of the TV library** — the TV band from the fix above was
+  *negative* (`-16250 … 250`) while Plex sorts custom hubs by `hub_templates."order"` ascending and puts
+  its built-in `Continue Watching` row at `1000`. Every TV collection therefore sorted above
+  in-progress episodes, leaving the most-used row at the bottom (Movies was fine: its band sat at
+  `1100 … 1775`, above `1000`). Two new collections had also landed at `10000` / `11000`, i.e. after
+  every built-in row. **Fixed 2026-12-11** by renumbering *both* sections into `1100 … 1900` (22/22
+  distinct hubs each) with Plex stopped and the library DB backed up; `Continue Watching` is now row 1
+  in both libraries. Plex appends new hubs outside the band, so re-run the recipe whenever collections
+  are added, not only when `sort_title`s change.
+
 - **Kometa could not remove items from emoji-named Plex collections** — Plex `1.41.4.9463`, Kometa
   `nightly`. Runs logged `N Movie Removed` / `N Show Removed`, but Plex kept the items, so collections
   such as `Most Watched This Week` accumulated stale members (including `Coming Soon` leaks). plexapi
