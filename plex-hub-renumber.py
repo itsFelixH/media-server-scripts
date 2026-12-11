@@ -7,10 +7,10 @@ is appended at 10000+ - below all built-ins, so a fresh collection shows up at t
 the Home shelf. This tool re-spaces all ``custom.collection.*`` hubs of a library evenly inside
 1000 ... 2000, keeping the sequence encoded in the collection ``sort_title`` (+01_01 ... +08_99).
 
-Usage:
-    sudo ./plex-hub-renumber.py                  # dry run, prints the plan only
-    sudo ./plex-hub-renumber.py --apply          # stop Plex, back up the DB, renumber, start Plex
-    sudo ./plex-hub-renumber.py --apply --sections 4
+Usage (this repo does not track exec bits, so call it through python3):
+    sudo python3 plex-hub-renumber.py                  # dry run, prints the plan only
+    sudo python3 plex-hub-renumber.py --apply          # stop Plex, back up the DB, renumber, start Plex
+    sudo python3 plex-hub-renumber.py --apply --sections 4
 
 The Plex token comes from ``$PLEX_TOKEN`` or ``plex.token`` in the Kometa config, so no secret is
 kept in this file. Background and pitfalls: docs/plex-hub-order-collapse.md.
