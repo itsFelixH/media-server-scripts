@@ -119,13 +119,25 @@ are no ties and then prove stability:
 sudo sqlite3 -column "$DB" 'SELECT section, COUNT(*) AS hubs, COUNT(DISTINCT "order") AS values,
   printf("%.2f", MIN("order")), printf("%.2f", MAX("order"))
   FROM hub_templates WHERE identifier LIKE "custom.collection.%" GROUP BY section;'
-# expect hubs = values (22/22 in both sections since 2026-12-11) and MIN/MAX inside the band
+# expect hubs = values (24/24 in Movies, 23/23 in TV since 2026-12-11) and MIN/MAX inside the band
 
 docker exec kometa python kometa.py -r -is 2>&1 | grep -c "Sorting Recommendation Hubs"   # expect 0
 ```
 
 A helper script (`fix-hub-order.sh`) used to automate exactly this; it was retired 2026-12-02 because
-the renumber is a manual repair rather than a scheduled job, so the recipe above is the equivalent.
+the renumber is a manual repair rather than a scheduled job. The repair is scripted again as
+[`plex-hub-renumber.py`](../plex-hub-renumber.py), which is the preferred route:
+
+```bash
+sudo ~/kometa/scripts/plex-hub-renumber.py            # dry run: prints old -> new for every hub
+sudo ~/kometa/scripts/plex-hub-renumber.py --apply    # stop Plex, back up the DB, renumber, start Plex
+```
+
+It reads the order from the Plex API (`titleSort`, i.e. `metadata_items.title_sort`), spaces every
+`custom.collection.*` hub of sections 4 and 5 evenly inside `1000 … 2000`, writes a `.backup` copy of the
+library DB to `/home/felix/plex-db-backups/` before touching the table, and finishes with a ties check
+(`hubs` must equal `distinct`). Keep the SQL above for the cases where you want to see or hand-edit the
+statements.
 
 **Two orderings, two different values.** The library screen and the Home screen do *not* read the same
 column, which is why one can look right while the other is scrambled:
@@ -170,7 +182,10 @@ built-in rows (1000+), fixed both screens — but only until the next Kometa run
 > *Continue Watching* (`tv.inprogress.5`, `"order"` = 1000) sat **last** in the TV library while it sat
 > **first** in Movies: all 22 custom TV rows (`-16250 … 250`) sorted above it. Both sections are now
 > renumbered into `1100 … 1900` (`1100 + i × 38.095`) with Plex stopped, so *Continue Watching* is row 1
-> in both libraries, followed by the collections in `title_sort` order. The built-ins keep
+> in both libraries, followed by the collections in `title_sort` order. A second run of the same repair
+> later that day (three new collections, now scripted as `plex-hub-renumber.py`) re-spaced the bands to
+> `1040 … 1960` (24 Movies hubs) and `1041.667 … 1958.333` (23 TV hubs) — same rule, different spacing
+> because the hub counts changed. The built-ins keep
 > `1000 / 2000 / 3000 …`, so a custom band must stay strictly inside 1000 … 2000 — never below 1000.
 >
 > Two things to remember when the rows look wrong again:
@@ -186,8 +201,8 @@ That second half was measured on 2026-12-02, after the collection `sort_title`s 
 `kometa.py -r -is` run with `auto_sort_hubs: sort_title` turned the fresh `1100 … 1775` band (20 distinct
 values) into 15 ties at `1191.96`, and a second run turned a re-applied band into 18 ties at `1092.76`.
 `settings.auto_sort_hubs` is therefore left blank, which removes the *Sorting Recommendation Hubs* block
-from the log; a run after the renumber now leaves `1100.00 … 1900.00` (22/22 distinct in both sections)
-untouched. Re-check with the `hub_templates` query above if rows start drifting: ties show up as repeated
+from the log; a run after the renumber now leaves `1040.00 … 1960.00` (24/24 distinct in Movies, 23/23 in
+TV) untouched. Re-check with the `hub_templates` query above if rows start drifting: ties show up as repeated
 `"order"` values.
 
 **Related.** [`kometa-plex-emoji-collection-removal-bug.md`](kometa-plex-emoji-collection-removal-bug.md)
