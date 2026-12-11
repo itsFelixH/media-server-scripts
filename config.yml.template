@@ -83,6 +83,15 @@ services:
   dns_resolver: 192.168.178.59        # LAN DNS resolver queried on :53 (empty = skip)
   dns_test_name: piboard.felix-ho.de  # Name only that resolver's rewrites answer
   dns_expect: 192.168.178.60          # IP the rewrite must return (empty = any A)
+  # UPnP port forwards the router must hold. An FRITZ!Box IGD reconnect drops
+  # UPnP-created mappings; netbird-upnp.timer re-asserts them every 15 min, and
+  # healthcheck verifies + heals through that same unit.
+  #   proto|port|internal client IP
+  upnp_forwards:
+    - tcp|32400|192.168.178.60         # Plex remote access
+    - tcp|443|192.168.178.60           # NetBird control plane / ingress
+    - udp|3478|192.168.178.60          # NetBird STUN
+  upnp_heal_unit: netbird-upnp.service   # systemd oneshot that re-adds the above
   arr:                                # systemd services to monitor (host-level, not Docker)
     - netbird                         # mesh VPN agent (self-hosted control plane)
     - smbd
