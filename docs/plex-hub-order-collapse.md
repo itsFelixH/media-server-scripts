@@ -129,8 +129,8 @@ the renumber is a manual repair rather than a scheduled job. The repair is scrip
 [`plex-hub-renumber.py`](../plex-hub-renumber.py), which is the preferred route:
 
 ```bash
-sudo ~/kometa/scripts/plex-hub-renumber.py            # dry run: prints old -> new for every hub
-sudo ~/kometa/scripts/plex-hub-renumber.py --apply    # stop Plex, back up the DB, renumber, start Plex
+sudo python3 ~/kometa/scripts/plex-hub-renumber.py            # dry run: prints old -> new
+sudo python3 ~/kometa/scripts/plex-hub-renumber.py --apply    # stop Plex, back up the DB, renumber, start Plex
 ```
 
 It reads the order from the Plex API (`titleSort`, i.e. `metadata_items.title_sort`), spaces every
