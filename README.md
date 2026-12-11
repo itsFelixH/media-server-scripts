@@ -444,12 +444,17 @@ The Docker-based services have their own internal schedules:
 | ImageMaid | Weekly Sundays at 07:00 | `SCHEDULE` in `.env` |
 
 UMTK is also the generator for every TV collection Kometa ingests (`/umtk/*.yml` inside the Kometa
-container): `Coming Soon`, `Upcoming Seasons`, `New Season Started`, `Upcoming Episode`,
+container): `Coming Soon`, `Upcoming Seasons`, `New Season Released`, `Upcoming Episode`,
 `Upcoming Finale`, `Season Finale`, `Final Episode`, `Returning Shows`. It runs at 02:00,
-before the 05:00 Kometa run, so the YAMLs are always fresh. `New Season Started`
-(`recent_days_new_season_started: 14` in `~/UMTK/config/tssk_config.yml`) lists shows whose newest
-season — season 2 or later — premiered within the last 14 days and replaces the retired
-`recently-premiered.sh` text-file list. TSSK `New Shows` (`+01_01_newshows`, 14-day *added* window) was
+before the 05:00 Kometa run, so the YAMLs are always fresh. `New Season Released`
+(`recent_days_new_season_started: 31` in `~/UMTK/config/tssk_config.yml`; collection ratingKey `30482`)
+lists shows whose newest season — season 2 or later — premiered within the last 31 days (Sonarr source,
+monitored shows only, dated by the first downloaded episode's air date) and replaces the retired
+`recently-premiered.sh` text-file list. Renamed from `New Season Started` on 2026-12-11: the title and
+the `collection_name` in `tssk_config.yml` both changed, while the `NewSeasonStarted` label the TSSK
+overlays key on stayed the same — and because Kometa matches collections by title, the rename has to be
+done in Plex first (see `docs/kometa-plex-emoji-collection-removal-bug.md`).
+TSSK `New Shows` (`+01_01_newshows`, 14-day *added* window) was
 retired on 2026-12-02 — `build_collection: false` in `tssk_config.yml` and the Plex collection deleted —
 because its window already overlapped `Older Shows Added`; the `RECENTLY ADDED` overlays are unaffected
 (item-level `added: 14` filter, no label or collection dependency).
