@@ -480,7 +480,7 @@ services:
     # name|url|codes|severity|gate|origin
     - plex|http://localhost:32400/identity|200,401|issue|container:plex|local
     - homeassistant|http://localhost:8123/|200,302|issue|container:homeassistant|local
-    - adguardhome|http://lumos/|200,302|warning|always|remote
+    - adguardhome|http://192.168.178.59/|200,302|warning|always|remote
 ```
 
 | Field | Values | Meaning |
@@ -490,7 +490,12 @@ services:
 | `codes` | `200,401` | Accepted HTTP status codes (Plex answers 401 without a token) |
 | `severity` | `issue` / `warning` | `issue` = failure (Discord + red card), `warning` = yellow only |
 | `gate` | `container:<name>` / `always` | Skipped while that container is stopped, because the container check already reports it |
-| `origin` | `local` / `remote` | `remote` probes never raise a hard failure, so an offline laptop cannot page you |
+| `origin` | `local` / `remote` | `remote` probes never raise a hard failure, so an offline laptop cannot page you; they also feed the PiBoard remote-services card |
+
+Probe a remote host by **LAN IP, never by mesh name**: `lumos` resolves only through NetBird
+(`lumos.netbird.selfhosted`), so `http://lumos/` returned `000` for every one of the 10 NetBird
+restart cycles on 2026-12-11 while AdGuard itself was up 4 days — a second alarm pointing at the
+wrong service. Mesh reachability is what `netbird status` reports; the probe checks the service.
 
 ### `services.dns_resolver`
 

@@ -120,7 +120,11 @@ services:
     # End-to-end ingress: Traefik -> edge (Caddy) -> host port, the hop every
     # https://<service>.felix-ho.de link takes and no port probe can see
     - ingress|https://piboard.felix-ho.de/|200,302|warning|container:edge|local
-    - adguardhome|http://lumos/|200,302|warning|always|remote
+    # Probe the LAN IP, never the mesh name: `lumos` only resolves through NetBird
+    # (`lumos.netbird.selfhosted`), so a name-based probe answered 000 while AdGuard
+    # was healthy every time the agent dropped (2026-12-11: 10 false warnings in one
+    # outage). Mesh reachability is NetBird's own status, not a probe's job.
+    - adguardhome|http://192.168.178.59/|200,302|warning|always|remote
   docker_containers:                  # Docker containers to monitor/restart
     - kometa
     - umtk
