@@ -459,6 +459,60 @@ if [ -n "${DNS_RESOLVER:-}" ]; then
     fi
 fi
 
+# --- UPnP port forwards (Plex remote access & NetBird control plane) ---
+# The FRITZ!Box silently drops UPnP-created mappings when its IGD reconnects
+# (2026-12-10 02:19 wiped 32400/tcp, 443/tcp and 3478/udp at once), which killed
+# Plex remote access and the mesh control plane while every LAN/mesh check stayed
+# green. netbird-upnp.timer re-asserts them every 15 min; verify here and heal
+# through that same unit, so a refused mapping escalates instead of failing
+# silently inside a oneshot.
+if [ ${#UPNP_FORWARDS[@]} -gt 0 ]; then
+    if ! command -v upnpc >/dev/null 2>&1; then
+        WARNINGS+=("upnpc is missing — UPnP port forwards could not be verified")
+    else
+        upnp_snapshot() { timeout 15 upnpc -l 2>/dev/null; }
+
+        # Print "<port>/<proto> " for every configured forward the router lacks
+        upnp_missing_forwards() {
+            local snapshot="$1" entry proto port client
+            for entry in "${UPNP_FORWARDS[@]}"; do
+                IFS='|' read -r proto port client <<< "$entry"
+                [ -z "$proto" ] && continue
+                grep -qiE "[[:space:]]${proto}[[:space:]]+${port}->${client}:${port}[[:space:]]" <<< "$snapshot" \
+                    || printf '%s/%s ' "$port" "${proto,,}"
+            done
+        }
+
+        upnp_missing=$(upnp_missing_forwards "$(upnp_snapshot)")
+
+        if [ -n "$upnp_missing" ]; then
+            echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-HEAL: UPnP forwards missing (${upnp_missing% }), running $UPNP_HEAL_UNIT" >> "$LOG_FILE"
+            sudo systemctl start "$UPNP_HEAL_UNIT" 2>/dev/null
+            sleep 5
+            upnp_after=$(upnp_snapshot)
+            upnp_missing=$(upnp_missing_forwards "$upnp_after")
+
+            if [ -n "$upnp_missing" ]; then
+                if [ -z "$upnp_after" ]; then
+                    WARNINGS+=("Router IGD did not answer upnpc — UPnP port forwards could not be verified")
+                else
+                    ISSUES+=("UPnP forwards missing: ${upnp_missing% } — router refused the mapping (UPnP still allowed on the FRITZ!Box?)")
+                fi
+            else
+                echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-HEAL: UPnP forwards restored by $UPNP_HEAL_UNIT" >> "$LOG_FILE"
+                WARNINGS+=("UPnP port forwards were wiped and have been auto-restored")
+            fi
+        fi
+
+        # The healer must stay armed, otherwise a wipe silently expires.
+        if [ "${UPNP_HEAL_UNIT##*.}" = "service" ]; then
+            upnp_timer="${UPNP_HEAL_UNIT%.service}.timer"
+            systemctl is-enabled --quiet "$upnp_timer" 2>/dev/null \
+                || WARNINGS+=("$upnp_timer is not enabled — wiped UPnP forwards will not be re-asserted")
+        fi
+    fi
+fi
+
 # Check Music Assistant (if container is running)
 # The web UI can stay up while a provider (Tidal, Sonos, AirPlay Receiver …) is
 # broken, so probe the API too: /info reports the master server state and
