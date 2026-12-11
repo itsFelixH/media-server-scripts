@@ -84,6 +84,7 @@ overlay file would not load, so a missed 02:30 run heals within half an hour.
 | `media-analyzer.sh` | Filter/analyze video files by codec, resolution, size | Manual |
 | `runkometa.sh` | Interactive Kometa runner with library/mode selection | Manual |
 | `piboard-api.py` | PiBoard action button API server (port 5052) | Always running (systemd) |
+| `plex-hub-renumber.py` | Re-space the custom collection hubs into the Plex Home band `1000 … 2000` (dry run by default; `--apply` stops Plex, backs up the DB, renumbers, restarts) | Manual |
 
 All scripts support `-h`/`--help` and `--no-discord`.
 Scripts with terminal output support `-q`/`--quiet` for cron use.
@@ -593,7 +594,10 @@ through the public `*` CNAME to the WAN IP, where Traefik answers `403`.
   every built-in row. **Fixed 2026-12-11** by renumbering *both* sections into `1100 … 1900` (22/22
   distinct hubs each) with Plex stopped and the library DB backed up; `Continue Watching` is now row 1
   in both libraries. Plex appends new hubs outside the band, so re-run the recipe whenever collections
-  are added, not only when `sort_title`s change.
+  are added, not only when `sort_title`s change. Three collections added on 2026-12-11 (*Family Night*,
+  *Comfort Rewatch*, *British TV*) landed at `10000` / `11000` exactly as predicted; the repair is now
+  scripted in [`plex-hub-renumber.py`](plex-hub-renumber.py), which re-spaced the bands to
+  `1040 … 1960` (24 Movies hubs) and `1041.667 … 1958.333` (23 TV hubs).
 
 - **Kometa could not remove items from emoji-named Plex collections** — Plex `1.41.4.9463`, Kometa
   `nightly`. Runs logged `N Movie Removed` / `N Show Removed`, but Plex kept the items, so collections
