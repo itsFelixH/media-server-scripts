@@ -18,6 +18,7 @@
 #   Services:   PLEX_SERVICE, ARR_SERVICES (array), DOCKER_CONTAINERS (array),
 #               SERVICES_HTTP_PROBES (array of "name|url|codes|severity|gate|origin"),
 #               DNS_RESOLVER, DNS_TEST_NAME, DNS_EXPECT
+#               UPNP_FORWARDS (array of "proto|port|client-ip"), UPNP_HEAL_UNIT
 #   Thresholds: THRESH_DISK_ROOT_WARN, THRESH_DISK_ROOT_CRITICAL, THRESH_DISK_MEDIA_WARN,
 #               THRESH_DISK_MEDIA_CRITICAL, THRESH_MEMORY_CRITICAL, THRESH_TEMP_CRITICAL,
 #               THRESH_TEMP_WARN, THRESH_SMART_TEMP_WARN, THRESH_CONTAINER_RESTART_WARN,
@@ -166,6 +167,13 @@ mapfile -t SERVICES_HTTP_PROBES < <(_cfg_list services http_probes)
 DNS_RESOLVER="$(_cfg services.dns_resolver)"
 DNS_TEST_NAME="$(_cfg services.dns_test_name "piboard.felix-ho.de")"
 DNS_EXPECT="$(_cfg services.dns_expect)"
+
+# UPnP forwards the router must hold — Plex remote access and the NetBird control
+# plane. The FRITZ!Box drops UPnP-created mappings on an IGD reconnect, so the
+# heal unit re-asserts them on a timer and healthcheck heals through it.
+# Entry: "proto|port|internal client IP"
+mapfile -t UPNP_FORWARDS < <(_cfg_list services upnp_forwards)
+UPNP_HEAL_UNIT="$(_cfg services.upnp_heal_unit "netbird-upnp.service")"
 
 # Thresholds (hardcoded — sensible defaults for most systems)
 THRESH_DISK_ROOT_WARN=80
