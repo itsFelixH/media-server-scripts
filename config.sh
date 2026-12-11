@@ -175,6 +175,12 @@ DNS_EXPECT="$(_cfg services.dns_expect)"
 mapfile -t UPNP_FORWARDS < <(_cfg_list services upnp_forwards)
 UPNP_HEAL_UNIT="$(_cfg services.upnp_heal_unit "netbird-upnp.service")"
 
+# NetBird control-plane names that must resolve on this host. If one is missing
+# from /etc/hosts the agent falls through to public DNS, dials the WAN IP and
+# dies with "no route to host" - which no service restart can repair.
+# Entry: "name|expected IP"
+mapfile -t NETBIRD_CONTROL_DNS < <(_cfg_list services netbird_control_dns)
+
 # Thresholds (hardcoded — sensible defaults for most systems)
 THRESH_DISK_ROOT_WARN=80
 THRESH_DISK_ROOT_CRITICAL=90

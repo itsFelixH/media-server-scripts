@@ -92,6 +92,15 @@ services:
     - tcp|443|192.168.178.60           # NetBird control plane / ingress
     - udp|3478|192.168.178.60          # NetBird STUN
   upnp_heal_unit: netbird-upnp.service   # systemd oneshot that re-adds the above
+  # NetBird control-plane names that must resolve on THIS host. Without the
+  # /etc/hosts line the agent dials the public IP and dies with "no route to
+  # host"; a service restart cannot fix that (2026-12-05 and 2026-12-10: 24+
+  # futile restart cycles). healthcheck resolves each name and restores the line.
+  #   name|expected IP
+  netbird_control_dns:
+    - netbird.felix-ho.de|192.168.178.60
+    - signal.felix-ho.de|192.168.178.60
+    - relay.felix-ho.de|192.168.178.60
   arr:                                # systemd services to monitor (host-level, not Docker)
     - netbird                         # mesh VPN agent (self-hosted control plane)
     - smbd

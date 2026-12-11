@@ -89,6 +89,100 @@ netbird_connected() {
     [ "$(jq -r 'if ((.management.connected // .Management.Connected) == true) then "yes" else "no" end' <<<"$out" 2>/dev/null)" = "yes" ]
 }
 
+# --- NetBird control-plane DNS (runs BEFORE the connect check) --------------
+# The agent resolves its management/signal/relay names itself. Missing from
+# /etc/hosts, it falls through to public DNS, dials the WAN IP and dies with
+# "no route to host" - and a restart then loops forever without touching the
+# cause (2026-12-05 and 2026-12-10: 24+ pointless restart cycles). Assert the
+# resolution first, restore the /etc/hosts line, then judge the connection.
+NB_DNS_BROKEN=false
+NB_DNS_BAD=""
+NB_DNS_GOOD=""
+
+hosts_maps() {   # hosts_maps <ip> <name> - does /etc/hosts hold that exact pair?
+    awk -v want_ip="$1" -v want_name="$2" '
+        { ip = $1
+          for (i = 2; i <= NF; i++) {
+              if ($i ~ /^#/) break
+              if ($i == want_name && ip == want_ip) { found = 1; exit }
+          } }
+        END { exit !found }' /etc/hosts
+}
+
+resolves_to() { # resolves_to <name> - first IPv4 answer, empty when NSS fails
+    getent ahostsv4 "$1" 2>/dev/null | awk 'NR == 1 { print $1 }'
+}
+
+if [ ${#NETBIRD_CONTROL_DNS[@]} -gt 0 ] && command -v netbird >/dev/null 2>&1; then
+    nb_added=()
+    nb_stale=()
+    for nb_entry in "${NETBIRD_CONTROL_DNS[@]}"; do
+        IFS='|' read -r nb_name nb_ip <<< "$nb_entry"
+        if [ -z "$nb_name" ] || [ -z "$nb_ip" ]; then continue; fi
+        # config is trusted, but never hand unvalidated text to tee
+        if ! [[ $nb_name =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+            WARNINGS+=("netbird_control_dns: '$nb_name' is not a valid hostname")
+            continue
+        fi
+        if ! [[ $nb_ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+            WARNINGS+=("netbird_control_dns: '$nb_ip' is not a valid IPv4 address")
+            continue
+        fi
+
+        nb_got=$(resolves_to "$nb_name")
+        if [ "$nb_got" = "$nb_ip" ]; then continue; fi
+
+        if hosts_maps "$nb_ip" "$nb_name"; then
+            # /etc/hosts is correct, NSS still disagrees -> stale cache, no write
+            echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-HEAL: stale DNS cache for $nb_name (got ${nb_got:-nothing}, expected $nb_ip)" >> "$LOG_FILE"
+            sudo -n resolvectl flush-caches >/dev/null 2>&1 \
+                || sudo -n systemd-resolve --flush-caches >/dev/null 2>&1 || true
+            sleep 1
+            nb_got=$(resolves_to "$nb_name")
+            if [ "$nb_got" = "$nb_ip" ]; then continue; fi
+            nb_stale+=("$nb_name -> ${nb_got:-nothing} (expected $nb_ip)")
+            NB_DNS_BROKEN=true; NB_DNS_BAD="${nb_got:-unresolvable}"; NB_DNS_GOOD="$nb_ip"
+            continue
+        fi
+
+        echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-HEAL: $nb_name resolves to ${nb_got:-nothing} (expected $nb_ip), appending /etc/hosts entry" >> "$LOG_FILE"
+        if printf '%s %s\n' "$nb_ip" "$nb_name" | sudo -n tee -a /etc/hosts >/dev/null 2>&1; then
+            nb_added+=("$nb_name")
+        else
+            WARNINGS+=("$nb_name is not in /etc/hosts and the entry could not be written (sudo)")
+            NB_DNS_BROKEN=true; NB_DNS_BAD="${nb_got:-unresolvable}"; NB_DNS_GOOD="$nb_ip"
+        fi
+    done
+
+    if [ ${#nb_added[@]} -gt 0 ]; then
+        sudo -n resolvectl flush-caches >/dev/null 2>&1 \
+            || sudo -n systemd-resolve --flush-caches >/dev/null 2>&1 || true
+        sleep 1
+        nb_lost=()
+        for nb_name in "${nb_added[@]}"; do
+            nb_ip=""
+            for nb_entry in "${NETBIRD_CONTROL_DNS[@]}"; do
+                IFS='|' read -r nb_n nb_i <<< "$nb_entry"
+                if [ "$nb_n" = "$nb_name" ]; then nb_ip="$nb_i"; fi
+            done
+            nb_got=$(resolves_to "$nb_name")
+            if [ "$nb_got" != "$nb_ip" ]; then
+                nb_lost+=("$nb_name -> ${nb_got:-nothing} (expected $nb_ip)")
+                NB_DNS_BROKEN=true; NB_DNS_BAD="${nb_got:-unresolvable}"; NB_DNS_GOOD="$nb_ip"
+            fi
+        done
+        if [ ${#nb_lost[@]} -eq 0 ]; then
+            echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-HEAL: /etc/hosts restored ${nb_added[*]}" >> "$LOG_FILE"
+            WARNINGS+=("Control-plane DNS was pointing at the public IP (${nb_added[*]}) and has been restored in /etc/hosts")
+        else
+            ISSUES+=("NetBird control-plane DNS is wrong: ${nb_lost[*]} - the agent cannot reach the control plane this way")
+        fi
+    fi
+    if [ ${#nb_stale[@]} -gt 0 ]; then
+        ISSUES+=("NetBird control-plane DNS is wrong: ${nb_stale[*]} - the agent cannot reach the control plane this way")
+    fi
+fi
+
 # Check NetBird (remote access mesh VPN & auto-reconnect)
 if ! command -v netbird >/dev/null 2>&1; then
     WARNINGS+=("NetBird agent not installed — remote access unavailable (https://pkgs.netbird.io/install.sh)")
@@ -100,14 +194,23 @@ elif ! systemctl is-active --quiet netbird 2>/dev/null; then
         WARNINGS+=("NetBird (netbird) is not running — remote access unavailable")
     fi
 elif ! netbird_connected; then
-    echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RECONNECT: netbird not connected, restarting service" >> "$LOG_FILE"
-    sudo systemctl restart netbird 2>/dev/null
-    sleep 5
-    if ! netbird_connected; then
-        WARNINGS+=("NetBird is running but not connected (may need re-auth: sudo netbird up)")
+    # A wrong control-plane address is not a service fault: restarting burned
+    # 24+ cycles on 2026-12-05 and again on 2026-12-10 because the agent kept
+    # resolving the name to the public IP. Skip the restart while DNS is wrong;
+    # the DNS finding above is the actionable cause. A healed /etc/hosts keeps
+    # NB_DNS_BROKEN=false, so the normal restart path still runs and recovers.
+    if [ "$NB_DNS_BROKEN" = true ]; then
+        echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RECONNECT: skipped, control-plane DNS resolved to $NB_DNS_BAD instead of $NB_DNS_GOOD" >> "$LOG_FILE"
     else
-        echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RECONNECT: netbird recovered successfully" >> "$LOG_FILE"
-        WARNINGS+=("NetBird connection was stalled and was auto-reconnected")
+        echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RECONNECT: netbird not connected, restarting service" >> "$LOG_FILE"
+        sudo systemctl restart netbird 2>/dev/null
+        sleep 5
+        if ! netbird_connected; then
+            WARNINGS+=("NetBird is running but not connected (may need re-auth: sudo netbird up)")
+        else
+            echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-RECONNECT: netbird recovered successfully" >> "$LOG_FILE"
+            WARNINGS+=("NetBird connection was stalled and was auto-reconnected")
+        fi
     fi
 fi
 
@@ -472,6 +575,12 @@ if [ ${#UPNP_FORWARDS[@]} -gt 0 ]; then
     else
         upnp_snapshot() { timeout 15 upnpc -l 2>/dev/null; }
 
+        # A populated table means the IGD answered and simply lacks our
+        # entries (a refusal); an empty table means discovery itself failed
+        # (UPnP disabled on the box, IGD gone) - different message, different
+        # severity, and nothing a re-add can fix.
+        upnp_sees_igd() { grep -qE '^ [0-9]+ (TCP|UDP)' <<< "${1:-}"; }
+
         # Print "<port>/<proto> " for every configured forward the router lacks
         upnp_missing_forwards() {
             local snapshot="$1" entry proto port client
@@ -492,9 +601,27 @@ if [ ${#UPNP_FORWARDS[@]} -gt 0 ]; then
             upnp_after=$(upnp_snapshot)
             upnp_missing=$(upnp_missing_forwards "$upnp_after")
 
+            # A stopped timer, a masked unit or a renamed oneshot must not block
+            # the heal: re-add whatever is still absent directly, so this check
+            # stands on its own and never depends on the timer being armed.
+            # Never require a populated table here: right after an IGD reconnect the
+            # box may report none of ours (that IS the wipe). upnpc fails fast when
+            # the IGD is truly gone, and the recheck below still decides.
             if [ -n "$upnp_missing" ]; then
-                if [ -z "$upnp_after" ]; then
-                    WARNINGS+=("Router IGD did not answer upnpc — UPnP port forwards could not be verified")
+                echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-HEAL: still missing (${upnp_missing% }), re-adding directly with upnpc" >> "$LOG_FILE"
+                for upnp_entry in "${UPNP_FORWARDS[@]}"; do
+                    IFS='|' read -r upnp_proto upnp_port upnp_client <<< "$upnp_entry"
+                    [ -z "$upnp_proto" ] && continue
+                    grep -qiE "[[:space:]]${upnp_proto}[[:space:]]+${upnp_port}->${upnp_client}:${upnp_port}[[:space:]]" <<< "$upnp_after" && continue
+                    timeout 20 upnpc -a "$upnp_client" "$upnp_port" "$upnp_port" "${upnp_proto^^}" 0 >/dev/null 2>&1 || true
+                done
+                upnp_after=$(upnp_snapshot)
+                upnp_missing=$(upnp_missing_forwards "$upnp_after")
+            fi
+
+            if [ -n "$upnp_missing" ]; then
+                if ! upnp_sees_igd "$upnp_after"; then
+                    WARNINGS+=("No IGD mappings visible at all — UPnP may be disabled on the FRITZ!Box; ${upnp_missing% } are not forwarded")
                 else
                     ISSUES+=("UPnP forwards missing: ${upnp_missing% } — router refused the mapping (UPnP still allowed on the FRITZ!Box?)")
                 fi
@@ -508,7 +635,7 @@ if [ ${#UPNP_FORWARDS[@]} -gt 0 ]; then
         if [ "${UPNP_HEAL_UNIT##*.}" = "service" ]; then
             upnp_timer="${UPNP_HEAL_UNIT%.service}.timer"
             systemctl is-enabled --quiet "$upnp_timer" 2>/dev/null \
-                || WARNINGS+=("$upnp_timer is not enabled — wiped UPnP forwards will not be re-asserted")
+                || WARNINGS+=("$upnp_timer is not enabled — a wipe is only repaired by the 30-min healthcheck run, not every 15 min")
         fi
     fi
 fi
