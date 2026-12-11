@@ -447,10 +447,13 @@ UMTK is also the generator for every TV collection Kometa ingests (`/umtk/*.yml`
 container): `Coming Soon`, `Upcoming Seasons`, `New Season Released`, `Upcoming Episode`,
 `Upcoming Finale`, `Season Finale`, `Final Episode`, `Returning Shows`. It runs at 02:00,
 before the 05:00 Kometa run, so the YAMLs are always fresh. `New Season Released`
-(`recent_days_new_season_started: 31` in `~/UMTK/config/tssk_config.yml`; collection ratingKey `30482`)
-lists shows whose newest season — season 2 or later — premiered within the last 31 days (Sonarr source,
+(`recent_days_new_season_started: 61` in `~/UMTK/config/tssk_config.yml`; collection ratingKey `30482`)
+lists shows whose newest season — season 2 or later — premiered within the last 61 days (Sonarr source,
 monitored shows only, dated by the first downloaded episode's air date) and replaces the retired
-`recently-premiered.sh` text-file list. Renamed from `New Season Started` on 2026-12-11: the title and
+`recently-premiered.sh` text-file list. That window is the only knob and the pool grows slowly — 91 of
+the 222 Sonarr series have a single season (`31` d → 2 shows, `61` d → 4, `75` d → 6, `120` d → 10) — so
+it was raised from 31 to 61 days on 2026-12-11 to keep the row from being nearly empty.
+Renamed from `New Season Started` on 2026-12-11: the title and
 the `collection_name` in `tssk_config.yml` both changed, while the `NewSeasonStarted` label the TSSK
 overlays key on stayed the same — and because Kometa matches collections by title, the rename has to be
 done in Plex first (see `docs/kometa-plex-emoji-collection-removal-bug.md`).
