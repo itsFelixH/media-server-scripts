@@ -11,7 +11,8 @@ Health Check — Silent automated health check for the media server stack.
 Usage: healthcheck.sh [-h|--help] [--no-discord]
 
 Checks systemd services, Docker containers, disk/memory/temperature,
-Plex connectivity & remote access, API endpoints, and scheduled task recency.
+Plex connectivity, remote access & smart-filter server ids, API endpoints,
+and scheduled task recency.
 
 Features:
   - Auto-restarts Docker containers that are down
@@ -480,6 +481,71 @@ if [ "$PLEX_DOWN" = false ] && [ -n "$PLEX_TOKEN" ]; then
         ISSUES+=("Plex remote access unreachable from outside (mappingError: $mapping_error)")
     elif [ "$mapping_state" != "mapped" ]; then
         WARNINGS+=("Plex remote access not mapped (mappingState: ${mapping_state:-unknown})")
+    fi
+fi
+
+# --- Smart filter server-id guard --------------------------------------------
+# A smart collection or playlist stores its filter as one absolute URI,
+# server://<machineIdentifier>/com.plexapp.plugins.library/... — Plex resolves it
+# only while that id is its own. When the id is regenerated (restore, reinstall,
+# container re-created without its config volume) every older filter keeps the
+# stale id: childCount still looks healthy, /children resolves nothing and the
+# Home row silently disappears (2026-11-22: New Movies, Older Movies Added, … plus
+# six TV collections). Kometa never notices — it compares only the query part — so
+# assert the prefix here. Repair: plex-smart-filter-repair.py --apply, then restart
+# Plex so the cached hubs rebuild.
+if [ "$PLEX_DOWN" = false ] && [ -n "$PLEX_TOKEN" ]; then
+    plex_machine_id=$(curl -s --max-time 8 -H "X-Plex-Token: $PLEX_TOKEN" -H "Accept: application/json" \
+        "$PLEX_URL/identity" 2>/dev/null | jq -r '.MediaContainer.machineIdentifier // empty' 2>/dev/null)
+    if [ -z "$plex_machine_id" ]; then
+        WARNINGS+=("Plex machineIdentifier could not be read (smart filter guard skipped)")
+    else
+        stale_filters=()
+        plex_section_keys=$(curl -s --max-time 10 -H "X-Plex-Token: $PLEX_TOKEN" -H "Accept: application/json" \
+            "$PLEX_URL/library/sections" 2>/dev/null \
+            | jq -r '.MediaContainer.Directory[]? | select(.type == "movie" or .type == "show") | .key' 2>/dev/null)
+        if [ -z "$plex_section_keys" ]; then
+            WARNINGS+=("Smart filter guard could not list Plex library sections (collections unchecked)")
+        fi
+        filter_sources=()
+        for plex_section in $plex_section_keys; do
+            filter_sources+=("collections:$plex_section")
+        done
+        filter_sources+=("playlists:")
+        for filter_source in "${filter_sources[@]}"; do
+            filter_kind="${filter_source%%:*}"
+            filter_section="${filter_source##*:}"
+            if [ "$filter_kind" = "collections" ]; then
+                filter_path="/library/sections/$filter_section/collections"
+            else
+                filter_path="/playlists?playlistType=smart"
+            fi
+            filter_body=$(curl -s --max-time 15 -H "X-Plex-Token: $PLEX_TOKEN" -H "Accept: application/json" \
+                "$PLEX_URL$filter_path" 2>/dev/null)
+            if [ -z "$filter_body" ] || ! jq -e '.MediaContainer' >/dev/null 2>&1 <<<"$filter_body"; then
+                WARNINGS+=("Smart filter guard could not read $filter_path from Plex")
+                continue
+            fi
+            while IFS=$'\t' read -r filter_title filter_stale_id; do
+                [ -n "$filter_stale_id" ] || continue
+                if [ "$filter_kind" = "collections" ]; then
+                    stale_filters+=("collection (section $filter_section) '$filter_title' -> ${filter_stale_id:0:8}")
+                else
+                    stale_filters+=("playlist '$filter_title' -> ${filter_stale_id:0:8}")
+                fi
+            done < <(jq -r --arg current "$plex_machine_id" '
+                .MediaContainer.Metadata[]?
+                | select((.content // "") | startswith("server://"))
+                | select((.content | split("/")[2]) != $current)
+                | "\(.title)\t\(.content | split("/")[2])"' <<<"$filter_body" 2>/dev/null)
+        done
+        if [ ${#stale_filters[@]} -gt 0 ]; then
+            ISSUES+=("${#stale_filters[@]} smart filter(s) point at a stale Plex server id - their Home rows stay empty (run plex-smart-filter-repair.py --apply)")
+            {
+                echo "[$(date +%Y-%m-%d\ %H:%M)] STALE-FILTER: current id $plex_machine_id, ${#stale_filters[@]} filter(s) on another id:"
+                printf '  %s\n' "${stale_filters[@]}"
+            } >> "$LOG_FILE"
+        fi
     fi
 fi
 
@@ -1055,6 +1121,7 @@ if [ ${#ISSUES[@]} -gt 0 ]; then
             -e 's/.*temperature.*/temp/' \
             -e 's/.*(has not run|has never logged|last ran).*/stale task/' \
             -e 's/.*PiBoard.*/piboard/' \
+            -e 's/.*smart filter.*/smart filters/' \
             | cut -c1-60 | sort -u | paste -sd', ')
         discord_notify "error" "❌ Health Check — $title_summary$renag_suffix" "$desc"
     fi

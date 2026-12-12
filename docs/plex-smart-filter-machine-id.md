@@ -78,6 +78,14 @@ Two different ids in the first two lines ⇒ this bug. Same id but `size="0"` �
 whether the filter itself still matches: run the query part of `content` as a `/library/sections/…`
 search).
 
-**Prevention.** Run the dry run after any Plex restore, reinstall or container re-create, and whenever
-a *group* of unrelated smart collections disappears at once. The nightly Kometa run cannot heal it:
-an unchanged filter is never re-written, so a stale URI survives forever.
+**Prevention.** `healthcheck.sh` (every 30 min) now carries a guard: it reads the running
+`machineIdentifier` from `/identity`, compares it with the `content` prefix of every movie/show
+collection and smart playlist, and raises `N smart filter(s) point at a stale Plex server id` (with a
+`STALE-FILTER:` block naming each title and its stale id in `logs/healthcheck/healthcheck_*.log`) as
+soon as the ids diverge — i.e. on the first check after a restore, reinstall or container re-create,
+instead of weeks later when a hub quietly stops rendering. Repair with
+`plex-smart-filter-repair.py --apply` and restart Plex afterwards.
+
+Run the dry run by hand after any Plex restore, reinstall or container re-create, and whenever a
+*group* of unrelated smart collections disappears at once. The nightly Kometa run cannot heal it: an
+unchanged filter is never re-written, so a stale URI survives forever.
