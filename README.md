@@ -85,6 +85,7 @@ overlay file would not load, so a missed 02:30 run heals within half an hour.
 | `runkometa.sh` | Interactive Kometa runner with library/mode selection | Manual |
 | `piboard-api.py` | PiBoard action button API server (port 5052) | Always running (systemd) |
 | `plex-hub-renumber.py` | Re-space the custom collection hubs into the Plex Home band `1000 … 2000` (dry run by default; `--apply` stops Plex, backs up the DB, renumbers, restarts) | Manual |
+| `plex-smart-filter-repair.py` | Rewrite smart-collection / smart-playlist filter URIs that still point at a retired Plex `machineIdentifier` (dry run by default; `--apply` rewrites and re-verifies every item count) | Manual |
 
 All scripts support `-h`/`--help` and `--no-discord`.
 Scripts with terminal output support `-q`/`--quiet` for cron use.
@@ -558,7 +559,8 @@ through the public `*` CNAME to the WAN IP, where Traefik answers `403`.
 ├── piboard-api.py          # PiBoard action API sidecar server
 ├── docs/                   # Known-issue / bug-report write-ups
 │   ├── kometa-plex-emoji-collection-removal-bug.md
-│   └── plex-hub-order-collapse.md
+│   ├── plex-hub-order-collapse.md
+│   └── plex-smart-filter-machine-id.md
 ├── logs/                   # Per-script log subdirectories (gitignored)
 │   ├── archive-reports/
 │   ├── backup/
@@ -612,6 +614,21 @@ through the public `*` CNAME to the WAN IP, where Traefik answers `403`.
   Keep new collection names emoji-free; accented letters (`Español`, `Deutsch`) are fine — only
   astral-plane emoji break the tag match. Evidence, repro and probes:
   [`docs/kometa-plex-emoji-collection-removal-bug.md`](docs/kometa-plex-emoji-collection-removal-bug.md).
+
+- **Smart collections were empty after Plex regenerated its `machineIdentifier`** — *New Movies*,
+  *Older Movies Added*, *What Should I Watch?*, *Late Night*, *Weekend Blockbusters*, *Date Night*,
+  *Easy Watching*, *In the Feels* and eight TV collections vanished from Plex Home although they were
+  promoted, ordered and unchanged in Kometa; the library grid still showed a count but the collection
+  listed nothing. A smart filter is stored as one absolute
+  `server://<machineIdentifier>/com.plexapp.plugins.library/…` URI, and the id changed on 2026-11-22,
+  so every filter untouched since then pointed at a server that no longer exists — the cached
+  `childCount` stayed healthy, `…/children` returned 0 and `/hubs` reported `size=0`, so the client
+  rendered no row at all. **Fixed 2026-12-12** by rewriting the URIs through Kometa's own update path
+  (`PUT /library/collections/<ratingKey>/items?uri=…`, plus the `PUT /playlists/…` variant for smart
+  playlists) and restarting Plex so the cached Home hubs rebuilt. The nightly Kometa run cannot heal
+  this — it compares only the query part of the filter, which was still correct. Script, diagnosis and
+  verification queries: [`plex-smart-filter-repair.py`](plex-smart-filter-repair.py),
+  [`docs/plex-smart-filter-machine-id.md`](docs/plex-smart-filter-machine-id.md).
 
 ---
 

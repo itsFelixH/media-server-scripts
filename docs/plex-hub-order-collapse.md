@@ -39,6 +39,10 @@ Diagnosis is easy: the request succeeds, the log says "moved", the order never m
 Things that do **not** help: re-running Kometa, restarting Plex, toggling `promotedToOwnHome`, or
 deleting and re-promoting the hub. They reproduce (or worsen) the same collapsed numbers.
 
+**A row that is missing entirely is a different bug.** An empty hub is invisible no matter what its
+`"order"` says, so check the smart filter's `machineIdentifier` before renumbering anything:
+[`plex-smart-filter-machine-id.md`](plex-smart-filter-machine-id.md).
+
 **The fix.** Two parts: stop Kometa from re-driving the ordering, and renumber the rows once.
 
 `settings.auto_sort_hubs` in `~/kometa/config/config.yml` must stay **blank**. While it is set
