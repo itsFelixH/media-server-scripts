@@ -86,6 +86,7 @@ overlay file would not load, so a missed 02:30 run heals within half an hour.
 | `piboard-api.py` | PiBoard action button API server (port 5052) | Always running (systemd) |
 | `plex-hub-renumber.py` | Re-space the custom collection hubs into the Plex Home band `1000 … 2000` (dry run by default; `--apply` stops Plex, backs up the DB, renumbers, restarts) | Manual |
 | `plex-smart-filter-repair.py` | Rewrite smart-collection / smart-playlist filter URIs that still point at a retired Plex `machineIdentifier` (dry run by default; `--apply` rewrites and re-verifies every item count) | Manual |
+| `import-plex-history-to-tautulli.py` | Rebuild Tautulli history from Plex's own view log so Plex-Wrapped covers the months before Tautulli existed (dry run by default; `--apply` with the container stopped imports, skipping bulk "mark as watched" clusters) | Manual |
 
 All scripts support `-h`/`--help` and `--no-discord`.
 Scripts with terminal output support `-q`/`--quiet` for cron use.
@@ -395,6 +396,48 @@ Scans video files, probes each for codec and resolution, filters by mode.
 <summary><strong>runkometa.sh</strong> — interactive Kometa runner</summary>
 
 Menu-driven interface for running [Kometa](https://github.com/Kometa-Team/Kometa) inside its Docker container with different options.
+
+</details>
+
+<details>
+<summary><strong>import-plex-history-to-tautulli.py</strong> — backfill Tautulli history from Plex</summary>
+
+Tautulli only records what it observes while running, so Plex-Wrapped (`pwft`,
+`http://jarvis:2025`) shows days of data after a fresh install: on 2026-12-13
+Tautulli held 5 sessions while Plex's own `metadata_item_views` log held 4451
+views back to 2023-06-06. The script rebuilds the missing history rows from
+that log.
+
+- `metadata_items.id` *is* the Tautulli `rating_key`, so episodes keep their
+  season/show keys and the wrapped artwork resolves through Tautulli's image
+  proxy (`/library/metadata/<key>/thumb`).
+- Platform, player and machine id come from Plex's `devices` table.
+- Play time is estimated from the item runtime (`metadata_items.duration`,
+  falling back to `media_items.duration`) — Plex stores no playback duration,
+  IP address, bandwidth or transcode decision.
+- Clusters of 3+ views in the same second are bulk "mark as watched" actions
+  (one 280-episode cluster exists) and are skipped unless `--keep-bulk` is given.
+- Accounts without a Tautulli user (a removed shared user) are skipped unless
+  `--include-unmapped`; re-runs skip views already covered by a Tautulli
+  session within `--duplicate-window` (3 h).
+
+Tautulli pairs `session_history.id` with `session_history_metadata.id` and
+`session_history_media_info.id`, so each imported view writes all three rows in
+one transaction, after a dated `.bak-<timestamp>` copy:
+
+```bash
+sudo python3 ~/kometa/scripts/import-plex-history-to-tautulli.py                  # dry run
+sudo python3 ~/kometa/scripts/import-plex-history-to-tautulli.py --since 2026-01-01
+sudo docker stop tautulli
+sudo python3 ~/kometa/scripts/import-plex-history-to-tautulli.py --since 2026-01-01 --apply
+sudo docker start tautulli
+curl -s -X POST http://localhost:2025/api/cache/sync \
+     -H 'Content-Type: application/json' -d '{"full":true}'   # rebuild the pwft cache
+```
+
+Validated against a throwaway Tautulli container before the first real run:
+`get_history` returned 447 records with correct `full_title`, `play_duration`,
+`percent_complete: 100` and platform/player values.
 
 </details>
 
