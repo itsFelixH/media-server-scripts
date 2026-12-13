@@ -28,15 +28,6 @@ api_keys:
   radarr:                             # Settings → General → API Key
   sonarr:                             # Settings → General → API Key
 
-# [OPTIONAL] Music Assistant (healthcheck provider probe + PiBoard music card)
-# The API is JSON-RPC over HTTP on <url>/api. Leave "token" empty to reuse the
-# long-lived token the Home Assistant integration stored in core.config_entries —
-# that is the same credential HA uses, so nothing has to be duplicated here.
-music:
-  url: http://localhost:8095
-  token:
-  ha_config: ~/docker/homeassistant/config   # only read when "token" is empty
-
 
 ################################################################################
 ##  2. PATHS                                                                  ##
@@ -129,8 +120,6 @@ services:
     - kometa
     - umtk
     - imagemaid
-    # Containers of the Smart Home stack share ~/docker/homeassistant
-    - music-assistant
     # Multi-container stacks need no path mapping: restart/update resolve the
     # compose directory and service name from the container's compose labels
     - netbird-server
