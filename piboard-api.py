@@ -337,6 +337,13 @@ ALLOWED_TASKS = {
         "description": "Restart iSponsorBlockTV",
         "category": "docker",
     },
+    "restart-pwft": {
+        "type": "command",
+        "command": "docker compose restart",
+        "cwd": "pwft",
+        "description": "Restart Plex Wrapped",
+        "category": "docker",
+    },
     # NetBird control plane — single-service restarts so the stack stays reachable
     "restart-netbird-server": {
         "type": "command",
@@ -465,6 +472,13 @@ ALLOWED_TASKS = {
         "command": "docker compose pull && docker compose up -d",
         "cwd": "isponsorblocktv",
         "description": "Update iSponsorBlockTV",
+        "category": "docker",
+    },
+    "update-pwft": {
+        "type": "command",
+        "command": "docker compose pull && docker compose up -d",
+        "cwd": "pwft",
+        "description": "Update Plex Wrapped",
         "category": "docker",
     },
     "update-bazarr": {
@@ -638,7 +652,7 @@ ALLOWED_TASKS = {
 # Containers that support log viewing
 LOGGABLE_CONTAINERS = [
     "kometa", "umtk", "imagemaid", "floppy", "piboard", "floppy-redis", "erugo",
-    "radarr", "sonarr", "bazarr", "tautulli", "aura", "homeboard", "calendar-bot",
+    "radarr", "sonarr", "bazarr", "tautulli", "pwft", "aura", "homeboard", "calendar-bot",
     "homeassistant", "matter-server", "music-assistant", "otbr", "isponsorblocktv",
     "netbird-server", "netbird-dashboard", "netbird-traefik",
     "paperless-webserver", "paperless-db", "paperless-broker",
@@ -755,6 +769,8 @@ TASK_LOG_SOURCES = {
     "restart-piboard": "piboard",
     "restart-aura": "aura",
     "restart-erugo": "erugo",
+    "restart-pwft": "pwft",
+    "update-pwft": "pwft",
     "plex-restart": "plex",
     "plex-clean": "plex",
     "plex-scan": "plex",
