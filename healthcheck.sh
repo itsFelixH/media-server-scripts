@@ -963,10 +963,13 @@ fi
 # the container loop above, so this block only inspects a running one.
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx aura; then
     aura_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -L "http://localhost:3000/" 2>/dev/null)
+    # AURA v1.0 (single-port Go build) exposes a JSON health probe; it replaces the
+    # old "adding full routes" log marker, which v1.0 no longer emits.
+    aura_health=$(curl -s --max-time 5 "http://localhost:3000/api/health" 2>/dev/null)
     if [ "$aura_http" != "200" ]; then
         ISSUES+=("AURA web UI unreachable at http://localhost:3000 (HTTP $aura_http)")
-    elif timeout 15 docker logs aura --tail 50 2>&1 | grep -q "adding onboarding routes only" && ! timeout 15 docker logs aura --tail 50 2>&1 | grep -q "adding full routes"; then
-        ISSUES+=("AURA is stuck in degraded onboarding mode (database not initialized)")
+    elif ! printf '%s' "$aura_health" | grep -q '"database":"ok"'; then
+        ISSUES+=("AURA /api/health does not report database ok (degraded startup, config/routes not loaded)")
     elif timeout 15 docker logs aura --tail 50 2>&1 | grep -Eq "Failed to unmarshal|cannot parse.*Z07:00"; then
         ISSUES+=("AURA cron jobs failing due to database unmarshal/timestamp parsing error")
     fi
