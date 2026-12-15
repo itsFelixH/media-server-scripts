@@ -777,13 +777,23 @@ if [ -f "$KOMETA_CONFIG/logs/meta.log" ]; then
         WARNINGS+=("Kometa has not run in over 26 hours")
     fi
 
-    # Check for hung/stalled active run (> 45m idle without 'Finished' status)
+    # Check for hung/stalled active run (> 45m idle without completion).
+    # A library run ends on "Finished"; a standalone `kometa.py --validate` run
+    # also rotates meta.log but ends on the validation report, never "Finished".
+    # Both are terminal states - treating a validate log as wedged made this check
+    # restart kometa every 30m for two days (2026-12-13..15), and those restarts
+    # landed on the 05:00/16:30 KOMETA_TIMES slots, starving every scheduled run.
     if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^kometa$"; then
-        if ! tail -n 20 "$KOMETA_CONFIG/logs/meta.log" 2>/dev/null | grep -q "Finished"; then
+        kometa_finished=$(tail -n 20 "$KOMETA_CONFIG/logs/meta.log" 2>/dev/null | grep -c "Finished")
+        kometa_validate=$(grep -m1 "Run Command:" "$KOMETA_CONFIG/logs/meta.log" 2>/dev/null | grep -c -- "--validate")
+        if [ "$kometa_finished" -eq 0 ] && [ "$kometa_validate" -eq 0 ]; then
             log_mtime=$(stat -c %Y "$KOMETA_CONFIG/logs/meta.log" 2>/dev/null || echo 0)
             now_ts=$(date +%s)
             log_idle_min=$(( (now_ts - log_mtime) / 60 ))
-            if [ "$log_idle_min" -gt 45 ]; then
+            # Restart only a fresh-but-stalled run. An old log is a missed schedule
+            # (warned above); restarting on every check cannot clear it and would keep
+            # cancelling the in-container KOMETA_TIMES scheduler.
+            if [ "$log_idle_min" -gt 45 ] && [ "$log_idle_min" -lt 720 ]; then
                 echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-HEAL: Kometa run stalled for ${log_idle_min}m without completion, restarting container" >> "$LOG_FILE"
                 docker restart kometa >/dev/null 2>&1
                 WARNINGS+=("Kometa was hung in an incomplete run (idle ${log_idle_min}m) and was auto-restarted")
