@@ -50,6 +50,7 @@ tools:
     - ~/docker/imagemaid/docker-compose.yml
     - ~/docker/netbird/docker-compose.yml
     - ~/docker/edge/docker-compose.yml  # ingress — backup.sh picks up its Caddyfile too
+    - ~/docker/pingvin-share-x/docker-compose.yml  # file sharing (Pingvin Share X)
 
 # Where scripts write their output
 output:
@@ -106,6 +107,7 @@ services:
     - bazarr|http://localhost:6767/|200,302|issue|container:bazarr|local
     - umtk|http://localhost:2120/|200,302|warning|container:umtk|local
     - paperless|http://localhost:8010/accounts/login/|200|issue|container:paperless-webserver|local
+    - pingvin|http://localhost:3001/api/health|200|issue|container:pingvin-share-x|local
     # A UI served by the internal HTTPS ingress is probed by hostname, not port
     - netbird-dashboard|https://netbird.felix-ho.de/|200,302|warning|container:netbird-traefik|local
     # End-to-end ingress: Traefik -> edge (Caddy) -> host port, the hop every
@@ -133,6 +135,8 @@ services:
     - paperless-broker
     - paperless-gotenberg
     - paperless-tika
+    # Pingvin Share X — self-hosted WeTransfer alternative (file sharing, port 3001)
+    - pingvin-share-x
 
 
 ################################################################################
