@@ -253,6 +253,13 @@ ALLOWED_TASKS = {
         "description": "Restart Floppy",
         "category": "docker",
     },
+    "restart-pingvin-share-x": {
+        "type": "command",
+        "command": "docker compose restart",
+        "cwd": "pingvin-share-x",
+        "description": "Restart Pingvin Share X",
+        "category": "docker",
+    },
     "restart-paperless": {
         "type": "command",
         "command": "docker compose restart",
@@ -380,6 +387,13 @@ ALLOWED_TASKS = {
         "command": "docker compose pull && docker compose up -d",
         "cwd": "floppy",
         "description": "Update Floppy",
+        "category": "docker",
+    },
+    "update-pingvin-share-x": {
+        "type": "command",
+        "command": "docker compose pull && docker compose up -d",
+        "cwd": "pingvin-share-x",
+        "description": "Update Pingvin Share X",
         "category": "docker",
     },
     "update-paperless": {
@@ -622,7 +636,7 @@ ALLOWED_TASKS = {
 
 # Containers that support log viewing
 LOGGABLE_CONTAINERS = [
-    "kometa", "umtk", "imagemaid", "floppy", "piboard", "floppy-redis",
+    "kometa", "umtk", "imagemaid", "floppy", "pingvin-share-x", "piboard", "floppy-redis",
     "radarr", "sonarr", "bazarr", "tautulli", "pwft", "aura", "homeboard", "calendar-bot",
     "homeassistant", "matter-server", "otbr", "isponsorblocktv",
     "netbird-server", "netbird-dashboard", "netbird-traefik",
