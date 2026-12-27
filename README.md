@@ -57,11 +57,16 @@ parses to an empty `overlays:` block:
 | Time (UTC) | Job | Why it matters |
 |------------|-----|----------------|
 | 01:00 | `umtk` container (`CRON=0 2 * * *`, `TZ=Europe/Berlin`, ~6 s runtime) | Writes `~/UMTK/kometa/*_OVERLAYS.yml` incl. the TSSK `label.not` filters |
-| 02:30 | `fix-umtk-overlays.sh` (cron) | Rewrites empty placeholders, replaces the undefined `RequestNeeded` label filter with `Coming Soon` |
+| 01:05 | `fix-umtk-overlays.sh` (cron `5 1 * * *`) | Rewrites empty placeholders, replaces the undefined `RequestNeeded` label filter with `Coming Soon` |
 | 04:00 | `kometa` container (`05:00` Europe/Berlin) | Consumes the repaired overlays |
 
-`healthcheck.sh` (every 30 min) is the safety net: it re-runs the repair whenever an
-overlay file would not load, so a missed 02:30 run heals within half an hour.
+UMTK runs a second time at 15:00 UTC (16:00 Berlin) for the evening Kometa pass, and the
+sanitiser follows at 15:05 UTC (`5 15 * * *`). The five-minute gap is deliberate: the
+files are repaired before the next Kometa read, and `healthcheck.sh` skips overlay files
+younger than `UMTK_OVERLAY_GRACE_MIN` (10 min, `config.sh`) so its half-hourly run no
+longer races the UMTK pass and reports a false "auto-repaired" warning. Anything still
+unloadable after that grace window is repaired by the healthcheck itself, so a missed
+cron run still heals within half an hour.
 
 ---
 
@@ -80,7 +85,7 @@ overlay file would not load, so a missed 02:30 run heals within half an hour.
 | `episode-gaps.sh` | Find TV shows with missing episodes vs TMDB | Sundays 03:00 |
 | `storage-report.sh` | Disk usage breakdown by folder/codec/resolution (both libraries) | 28th of month |
 | `plex-vs-arrs.sh` | Compare Plex library against Radarr/Sonarr | Sundays 02:30 |
-| `fix-umtk-overlays.sh` | Rewrite empty UMTK overlay placeholders and replace undefined label filters so Kometa can load them | Daily 02:30 |
+| `fix-umtk-overlays.sh` | Rewrite empty UMTK overlay placeholders and replace undefined label filters so Kometa can load them | Daily 01:05 & 15:05 UTC (5 min after each UMTK run) |
 | `media-analyzer.sh` | Filter/analyze video files by codec, resolution, size | Manual |
 | `runkometa.sh` | Interactive Kometa runner with library/mode selection | Manual |
 | `piboard-api.py` | PiBoard action button API server (port 5052) | Always running (systemd) |
@@ -121,7 +126,7 @@ Monitors system resources and service health. Runs silently, logs output, and se
 - **PiBoard data heartbeat**: `system-status.json` freshness (`THRESH_PIBOARD_DATA_STALE_MIN`); a stale collector is re-run once on the spot before it is reported
 - **Backup verification**: archive age (`THRESH_BACKUP_MAX_AGE_DAYS`), size drift (`THRESH_BACKUP_SIZE_DRIFT_PCT`) and a *content* manifest — the ZIP integrity check alone once stayed green while the Floppy database was missing entirely
 - **Floppy database**: internal PostgreSQL dump freshness, because Floppy writes its own dump independently of `backup.sh`
-- **UMTK overlays**: every `/umtk/*.yml` referenced by the Kometa config exists, and no `*_OVERLAYS.yml` is empty or has an empty `overlays:` block (`overlays: {}`, `overlays: []`, bare key, comment-only) — repaired on the spot via `fix-umtk-overlays.sh`
+- **UMTK overlays**: every `/umtk/*.yml` referenced by the Kometa config exists, and no `*_OVERLAYS.yml` is empty or has an empty `overlays:` block (`overlays: {}`, `overlays: []`, bare key, comment-only) — repaired on the spot via `fix-umtk-overlays.sh`. Files younger than `UMTK_OVERLAY_GRACE_MIN` are skipped and only logged as `DEFER` (UMTK just rewrote them; the sanitiser cron runs five minutes later), so the check no longer races the UMTK run
 - **Maintenance**: Days since last `maintenance.sh` run
 - **Re-alerts**: an unresolved issue is re-sent to Discord via `should_alert()` instead of only alerting on the first failure
 
@@ -279,6 +284,13 @@ UMTK writes a comment-only `*_OVERLAYS.yml` when a category has no matching libr
 
 It also rewrites the `RequestNeeded` label filter that TSSK hardcodes into the New Show overlays (`label.not: Coming Soon, RequestNeeded`) and that UMTK writes into `UMTK_TV_NEW_SHOWS_OVERLAYS.yml` (bare `label.not: RequestNeeded`). The label only exists when UMTK's `label_request_needed` option is enabled; while it is disabled, Kometa aborts those overlays with `Plex Error: label: RequestNeeded not found`. Both forms are rewritten to `label.not: Coming Soon` — a label UMTK does maintain — so the overlay stays loadable and still excludes placeholder movies.
 
+#### Schedule
+
+| Time (UTC) | Trigger | Note |
+|------------|---------|------|
+| 01:05 and 15:05 | host cron `5 1 * * *` / `5 15 * * *` | five minutes after the UMTK container runs (01:00 / 15:00 UTC = 02:00 / 16:00 Berlin) |
+| any | `healthcheck.sh` (every 30 min) | safety net for files older than `UMTK_OVERLAY_GRACE_MIN`; fresh UMTK files are logged as `DEFER` and left to the cron |
+
 #### Config keys used
 
 `tools.umtk_output` (default `~/UMTK/kometa`), `tools.umtk` (UMTK config dir, to read `label_request_needed`)
@@ -379,9 +391,14 @@ Scans media directories and generates a detailed storage report.
 
 Compares Plex library content against Radarr (movies) and Sonarr (TV shows) via their APIs. Finds items that exist in one system but not the other.
 
+**UMTK placeholders are reported separately and never counted as mismatches** (`summary.total_mismatches` only covers real gaps):
+
+- *movies* — the Plex file lives under an `/umtk/` placeholder folder (`data.movies.placeholders`) **and** Radarr tracks the movie without a file (`hasFile == false`). A Radarr movie whose file went missing while Plex serves it from the normal library still shows up as a mismatch.
+- *shows* — Sonarr tracks the show (`tvdbId` match) but has not downloaded a single episode (`statistics.episodeFileCount == 0`, `data.shows.placeholders`). The bulk Plex listing exposes no show-level path, so Sonarr is the authority here.
+
 #### Output
 
-- Report: `reports/plex-vs-arrs.json`
+- Report: `reports/plex-vs-arrs.json` (`data.movies|shows.{plex_only,radarr_only|sonarr_only,placeholders,title_matches}`)
 
 </details>
 
@@ -478,6 +495,10 @@ Validated against a throwaway Tautulli container before the first real run:
 
 # Plex vs ARRs comparison (Sundays 02:30)
 30 2 * * 0 bash ~/kometa/scripts/plex-vs-arrs.sh --quiet
+
+# UMTK overlay sanitiser (5 min after each UMTK run: 02:00 / 16:00 Berlin)
+5 1 * * * bash ~/kometa/scripts/fix-umtk-overlays.sh > /dev/null 2>&1
+5 15 * * * bash ~/kometa/scripts/fix-umtk-overlays.sh > /dev/null 2>&1
 ```
 
 The Docker-based services have their own internal schedules:
