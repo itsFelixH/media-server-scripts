@@ -30,7 +30,9 @@
 #   -h, --help      Show this help message
 #   -q, --quiet     Suppress terminal output (log only)
 #
-# Schedule: daily at 02:30 via crontab (after the UMTK run, before Kometa)
+# Schedule: 01:05 and 15:05 UTC via crontab (5 min after each UMTK run at 02:00 /
+# 16:00 Berlin, well before the 05:00 and 16:30 Kometa runs). healthcheck.sh is the
+# safety net for files older than UMTK_OVERLAY_GRACE_MIN.
 
 ####### HELP #######
 show_help() {

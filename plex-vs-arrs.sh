@@ -24,6 +24,10 @@ Compares the Plex library against Radarr (movies) and Sonarr (TV shows).
 Reports items that exist in one system but not the other, finds duplicates,
 and attempts fuzzy title matching for items with mismatched IDs.
 
+UMTK placeholders are reported separately and never counted as mismatches:
+a movie whose Plex file lives under an /umtk/ placeholder folder, or a show
+Sonarr tracks without any episode file (unreleased / announced titles).
+
 Options:
   -h, --help        Show this help message
   -q, --quiet       Suppress terminal output (log only)
@@ -173,12 +177,13 @@ fetch_plex_movies() {
 
     # Arrays to hold results
     declare -gA PLEX_MOVIE_TMDB=()       # tmdb_id -> title
+    declare -gA PLEX_MOVIE_PATH=()       # tmdb_id -> first media file path (UMTK detection)
     declare -ga PLEX_MOVIE_NO_ID=()       # titles without usable IDs
     declare -gA PLEX_MOVIE_DUPES=()       # tmdb_id -> "title1|title2|..."
     TOTAL_PLEX_MOVIES=$total_movies
 
     # Parse all movies from the bulk response
-    while IFS=$'\t' read -r title tmdb_id imdb_id; do
+    while IFS=$'\t' read -r title tmdb_id imdb_id file_path; do
         [ -z "$title" ] && continue
         title=$(strip_tags "$title")
 
@@ -197,6 +202,7 @@ fetch_plex_movies() {
                 fi
             else
                 PLEX_MOVIE_TMDB[$tmdb_id]="$title"
+                PLEX_MOVIE_PATH[$tmdb_id]="$file_path"
             fi
         else
             PLEX_MOVIE_NO_ID+=("$title")
@@ -204,7 +210,8 @@ fetch_plex_movies() {
     done < <(echo "$movies_json" | jq -r '.MediaContainer.Metadata[] | [
         .title,
         ([.Guid[]?.id // empty | select(startswith("tmdb://"))] | first // "" | ltrimstr("tmdb://")),
-        ([.Guid[]?.id // empty | select(startswith("imdb://"))] | first // "" | ltrimstr("imdb://"))
+        ([.Guid[]?.id // empty | select(startswith("imdb://"))] | first // "" | ltrimstr("imdb://")),
+        ([.Media[]?.Part[]?.file // empty] | first // "")
     ] | @tsv')
 
     echo "  Movies with TMDb IDs: ${#PLEX_MOVIE_TMDB[@]}"
@@ -288,8 +295,10 @@ fetch_radarr_movies() {
     fi
 
     # Filter to movies that have files and extract tmdbId + title
-    declare -gA RADARR_MOVIES=()   # tmdb_id -> title
+    declare -gA RADARR_MOVIES=()          # tmdb_id -> title (has a file on disk)
+    declare -gA RADARR_MOVIES_NOFILE=()   # tmdb_id -> title (tracked, no file yet)
     local count=0
+    local nofile_count=0
 
     while IFS=$'\t' read -r tmdb_id title; do
         [ -z "$tmdb_id" ] && continue
@@ -297,7 +306,14 @@ fetch_radarr_movies() {
         count=$((count + 1))
     done < <(echo "$radarr_json" | jq -r '.[] | select(.hasFile == true and .tmdbId != null) | [(.tmdbId | tostring), .title] | @tsv')
 
+    while IFS=$'\t' read -r tmdb_id title; do
+        [ -z "$tmdb_id" ] && continue
+        RADARR_MOVIES_NOFILE[$tmdb_id]="$title"
+        nofile_count=$((nofile_count + 1))
+    done < <(echo "$radarr_json" | jq -r '.[] | select(.hasFile == false and .tmdbId != null) | [(.tmdbId | tostring), .title] | @tsv')
+
     echo "  Radarr movies (with files): $count"
+    echo "  Radarr movies without files (announced / placeholder): $nofile_count"
 }
 
 # Fetch Sonarr TV shows (only those with downloaded episodes)
@@ -313,8 +329,10 @@ fetch_sonarr_tv_shows() {
         return 1
     fi
 
-    declare -gA SONARR_SHOWS=()    # tvdb_id -> title
+    declare -gA SONARR_SHOWS=()          # tvdb_id -> title (has downloaded episodes)
+    declare -gA SONARR_SHOWS_NOFILE=()   # tvdb_id -> title (tracked, no episode file yet)
     local count=0
+    local nofile_count=0
 
     while IFS=$'\t' read -r tvdb_id title; do
         [ -z "$tvdb_id" ] && continue
@@ -322,7 +340,14 @@ fetch_sonarr_tv_shows() {
         count=$((count + 1))
     done < <(echo "$sonarr_json" | jq -r '.[] | select(.statistics.episodeFileCount > 0 and .tvdbId != null) | [(.tvdbId | tostring), .title] | @tsv')
 
+    while IFS=$'\t' read -r tvdb_id title; do
+        [ -z "$tvdb_id" ] && continue
+        SONARR_SHOWS_NOFILE[$tvdb_id]="$title"
+        nofile_count=$((nofile_count + 1))
+    done < <(echo "$sonarr_json" | jq -r '.[] | select(.statistics.episodeFileCount == 0 and .tvdbId != null) | [(.tvdbId | tostring), .title] | @tsv')
+
     echo "  Sonarr TV shows (with episodes): $count"
+    echo "  Sonarr TV shows without episodes (announced / placeholder): $nofile_count"
 }
 
 ####### COMPARISON FUNCTIONS #######
@@ -338,10 +363,22 @@ compare_movies() {
     # Find movies in Plex but not in Radarr
     declare -ga MOVIES_PLEX_ONLY=()      # "title (tmdbId: XXX)"
     declare -ga MOVIES_RADARR_ONLY=()    # "title (tmdbId: XXX)"
+    declare -ga MOVIES_PLACEHOLDERS=()   # UMTK placeholder: Plex file under /umtk/, no Radarr file
     declare -ga MOVIES_TITLE_MATCH=()    # "Plex: title (tmdbId: X) ↔ Radarr: title (tmdbId: Y)"
 
     for tmdb_id in "${!PLEX_MOVIE_TMDB[@]}"; do
         if [ -z "${RADARR_MOVIES[$tmdb_id]+_}" ]; then
+            # UMTK keeps a placeholder folder under /umtk/ for announced movies that
+            # Radarr tracks without a file. That is the designed state of an
+            # unreleased title, not a Plex/Radarr mismatch — report it separately.
+            case "${PLEX_MOVIE_PATH[$tmdb_id]}" in
+                */umtk/*)
+                    if [ -n "${RADARR_MOVIES_NOFILE[$tmdb_id]+_}" ]; then
+                        MOVIES_PLACEHOLDERS+=("${PLEX_MOVIE_TMDB[$tmdb_id]}|tmdbId:${tmdb_id}")
+                        continue
+                    fi
+                    ;;
+            esac
             MOVIES_PLEX_ONLY+=("${PLEX_MOVIE_TMDB[$tmdb_id]}|tmdbId:${tmdb_id}")
         fi
     done
@@ -434,6 +471,16 @@ compare_movies() {
     fi
 
     echo ""
+    echo "UMTK movie placeholders — Plex placeholder folder, Radarr has no file yet (${#MOVIES_PLACEHOLDERS[@]}):"
+    if [ ${#MOVIES_PLACEHOLDERS[@]} -gt 0 ]; then
+        printf '%s\n' "${MOVIES_PLACEHOLDERS[@]}" | sort -t'|' -k1 -f | while IFS='|' read -r title id; do
+            echo "  - $title ($id)"
+        done
+    else
+        echo "  (none)"
+    fi
+
+    echo ""
     echo "Movies in Radarr (downloaded) but not in Plex (${#MOVIES_RADARR_ONLY[@]}):"
     if [ ${#MOVIES_RADARR_ONLY[@]} -gt 0 ]; then
         printf '%s\n' "${MOVIES_RADARR_ONLY[@]}" | sort -t'|' -k1 -f | while IFS='|' read -r title id; do
@@ -460,10 +507,18 @@ compare_tv_shows() {
 
     declare -ga SHOWS_PLEX_ONLY=()
     declare -ga SHOWS_SONARR_ONLY=()
+    declare -ga SHOWS_PLACEHOLDERS=()   # UMTK placeholder: Sonarr tracks it without episode files
     declare -ga SHOWS_TITLE_MATCH=()
 
     for tvdb_id in "${!PLEX_SHOW_TVDB[@]}"; do
         if [ -z "${SONARR_SHOWS[$tvdb_id]+_}" ]; then
+            # Sonarr knows the show but has not downloaded a single episode yet: the
+            # Plex entry is UMTK's placeholder folder for an announced show. The bulk
+            # Plex listing exposes no show-level path, so Sonarr is the authority here.
+            if [ -n "${SONARR_SHOWS_NOFILE[$tvdb_id]+_}" ]; then
+                SHOWS_PLACEHOLDERS+=("${PLEX_SHOW_TVDB[$tvdb_id]}|tvdbId:${tvdb_id}")
+                continue
+            fi
             SHOWS_PLEX_ONLY+=("${PLEX_SHOW_TVDB[$tvdb_id]}|tvdbId:${tvdb_id}")
         fi
     done
@@ -555,6 +610,16 @@ compare_tv_shows() {
     fi
 
     echo ""
+    echo "UMTK show placeholders — Sonarr has no episode file yet (${#SHOWS_PLACEHOLDERS[@]}):"
+    if [ ${#SHOWS_PLACEHOLDERS[@]} -gt 0 ]; then
+        printf '%s\n' "${SHOWS_PLACEHOLDERS[@]}" | sort -t'|' -k1 -f | while IFS='|' read -r title id; do
+            echo "  - $title ($id)"
+        done
+    else
+        echo "  (none)"
+    fi
+
+    echo ""
     echo "TV Shows in Sonarr (downloaded) but not in Plex (${#SHOWS_SONARR_ONLY[@]}):"
     if [ ${#SHOWS_SONARR_ONLY[@]} -gt 0 ]; then
         printf '%s\n' "${SHOWS_SONARR_ONLY[@]}" | sort -t'|' -k1 -f | while IFS='|' read -r title id; do
@@ -625,6 +690,19 @@ generate_report() {
             split("\n") | map(select(length > 0)) | map({match: ., action: "Same title, different IDs — verify correct match in Radarr"})')
     fi
 
+    local movies_placeholders_json="[]"
+    if [ ${#MOVIES_PLACEHOLDERS[@]} -gt 0 ]; then
+        movies_placeholders_json=$(printf '%s\n' "${MOVIES_PLACEHOLDERS[@]}" | sort -t'|' -k1 -f | jq -R -s '
+            split("\n") | map(select(length > 0)) | map(
+                split("|") | {
+                    title: .[0],
+                    id: .[1],
+                    url: (if .[1] | test("tmdbId:") then "https://www.themoviedb.org/movie/" + (.[1] | ltrimstr("tmdbId:")) else null end),
+                    action: "UMTK placeholder — Radarr tracks it without a file yet; nothing to fix"
+                }
+            )')
+    fi
+
     local shows_plex_only_json="[]"
     if [ ${#SHOWS_PLEX_ONLY[@]} -gt 0 ]; then
         shows_plex_only_json=$(printf '%s\n' "${SHOWS_PLEX_ONLY[@]}" | sort -t'|' -k1 -f | jq -R -s '
@@ -634,6 +712,19 @@ generate_report() {
                     id: .[1],
                     url: (if .[1] | test("tvdbId:") then "https://www.thetvdb.com/dereferrer/series/" + (.[1] | ltrimstr("tvdbId:")) else null end),
                     action: "Not tracked in Sonarr — add or verify UMTK placeholder"
+                }
+            )')
+    fi
+
+    local shows_placeholders_json="[]"
+    if [ ${#SHOWS_PLACEHOLDERS[@]} -gt 0 ]; then
+        shows_placeholders_json=$(printf '%s\n' "${SHOWS_PLACEHOLDERS[@]}" | sort -t'|' -k1 -f | jq -R -s '
+            split("\n") | map(select(length > 0)) | map(
+                split("|") | {
+                    title: .[0],
+                    id: .[1],
+                    url: (if .[1] | test("tvdbId:") then "https://www.thetvdb.com/dereferrer/series/" + (.[1] | ltrimstr("tvdbId:")) else null end),
+                    action: "UMTK placeholder — Sonarr has no episode file yet; nothing to fix"
                 }
             )')
     fi
@@ -706,15 +797,19 @@ generate_report() {
         --argjson sonarr_shows "${#SONARR_SHOWS[@]}" \
         --argjson movies_plex_only_count "${#MOVIES_PLEX_ONLY[@]}" \
         --argjson movies_radarr_only_count "${#MOVIES_RADARR_ONLY[@]}" \
+        --argjson movies_placeholder_count "${#MOVIES_PLACEHOLDERS[@]}" \
         --argjson movies_title_match_count "${#MOVIES_TITLE_MATCH[@]}" \
         --argjson shows_plex_only_count "${#SHOWS_PLEX_ONLY[@]}" \
         --argjson shows_sonarr_only_count "${#SHOWS_SONARR_ONLY[@]}" \
+        --argjson shows_placeholder_count "${#SHOWS_PLACEHOLDERS[@]}" \
         --argjson shows_title_match_count "${#SHOWS_TITLE_MATCH[@]}" \
         --argjson movies_plex_only "$movies_plex_only_json" \
         --argjson movies_radarr_only "$movies_radarr_only_json" \
+        --argjson movies_placeholders "$movies_placeholders_json" \
         --argjson movies_title_match "$movies_title_match_json" \
         --argjson shows_plex_only "$shows_plex_only_json" \
         --argjson shows_sonarr_only "$shows_sonarr_only_json" \
+        --argjson shows_placeholders "$shows_placeholders_json" \
         --argjson shows_title_match "$shows_title_match_json" \
         --argjson movie_dupes "$movie_dupes_json" \
         --argjson show_dupes "$show_dupes_json" \
@@ -736,19 +831,23 @@ generate_report() {
                 sonarr_shows: $sonarr_shows,
                 movies_plex_only: $movies_plex_only_count,
                 movies_radarr_only: $movies_radarr_only_count,
+                movies_placeholders: $movies_placeholder_count,
                 shows_plex_only: $shows_plex_only_count,
                 shows_sonarr_only: $shows_sonarr_only_count,
+                shows_placeholders: $shows_placeholder_count,
                 total_mismatches: ($movies_plex_only_count + $movies_radarr_only_count + $shows_plex_only_count + $shows_sonarr_only_count)
             },
             data: {
                 movies: {
                     plex_only: $movies_plex_only,
                     radarr_only: $movies_radarr_only,
+                    placeholders: $movies_placeholders,
                     title_matches: $movies_title_match
                 },
                 shows: {
                     plex_only: $shows_plex_only,
                     sonarr_only: $shows_sonarr_only,
+                    placeholders: $shows_placeholders,
                     title_matches: $shows_title_match
                 },
                 duplicates: {
@@ -787,9 +886,11 @@ print_summary() {
     echo "Movies only in Plex: ${#MOVIES_PLEX_ONLY[@]}"
     echo "Movies only in Radarr: ${#MOVIES_RADARR_ONLY[@]}"
     echo "Movies matched by title: ${#MOVIES_TITLE_MATCH[@]}"
+    echo "UMTK movie placeholders (expected, not a mismatch): ${#MOVIES_PLACEHOLDERS[@]}"
     echo "TV Shows only in Plex: ${#SHOWS_PLEX_ONLY[@]}"
     echo "TV Shows only in Sonarr: ${#SHOWS_SONARR_ONLY[@]}"
     echo "TV Shows matched by title: ${#SHOWS_TITLE_MATCH[@]}"
+    echo "UMTK show placeholders (expected, not a mismatch): ${#SHOWS_PLACEHOLDERS[@]}"
 
     local elapsed=$(( $(date +%s) - START_TIME ))
     echo ""
@@ -813,7 +914,9 @@ send_discord_summary() {
 • Movies only in Plex: $plex_only_movies
 • Movies only in Radarr: $radarr_only
 • TV Shows only in Plex: $plex_only_shows
-• TV Shows only in Sonarr: $sonarr_only"
+• TV Shows only in Sonarr: $sonarr_only
+
+**UMTK placeholders (expected, not counted):** ${#MOVIES_PLACEHOLDERS[@]} movies, ${#SHOWS_PLACEHOLDERS[@]} shows"
 
     if [ $total_mismatches -eq 0 ]; then
         discord_notify "success" "Plex vs ARRs — All Synced" "$desc"

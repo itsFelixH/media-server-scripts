@@ -744,10 +744,25 @@ if [ -d "$UMTK_OUTPUT_DIR" ]; then
     done < <(grep -oE '/umtk/[A-Za-z0-9_.-]+\.yml' "$KOMETA_CONFIG/config.yml" 2>/dev/null | sed 's|^/umtk/||' | sort -u)
 
     umtk_invalid=()
+    umtk_fresh=()
     for overlay_file in "$UMTK_OUTPUT_DIR"/*_OVERLAYS.yml; do
         [ -e "$overlay_file" ] || continue
-        umtk_overlay_is_valid "$overlay_file" || umtk_invalid+=("$(basename "$overlay_file")")
+        umtk_overlay_is_valid "$overlay_file" && continue
+        # UMTK rewrites the YMLs at 02:00 and 16:00 Berlin and fix-umtk-overlays.sh
+        # follows five minutes later (cron `5 1 * * *` / `5 15 * * *` UTC). A file
+        # that is still empty inside that window is the sanitiser's job, not a fault:
+        # reporting it made this 30-minute check race the UMTK run and log a false
+        # "auto-repaired" warning. Anything older than the grace period is repaired here.
+        if [ -n "$(find "$overlay_file" -mmin -"$UMTK_OVERLAY_GRACE_MIN" 2>/dev/null)" ]; then
+            umtk_fresh+=("$(basename "$overlay_file")")
+            continue
+        fi
+        umtk_invalid+=("$(basename "$overlay_file")")
     done
+
+    if [ ${#umtk_fresh[@]} -gt 0 ]; then
+        echo "[$(date +%Y-%m-%d\ %H:%M)] DEFER: ${#umtk_fresh[@]} freshly written UMTK overlay file(s) not loadable yet (${umtk_fresh[*]}) — fix-umtk-overlays.sh runs 5 min after UMTK" >> "$LOG_FILE"
+    fi
 
     if [ ${#umtk_invalid[@]} -gt 0 ]; then
         echo "[$(date +%Y-%m-%d\ %H:%M)] AUTO-HEAL: ${#umtk_invalid[@]} unloadable UMTK overlay file(s), running fix-umtk-overlays.sh" >> "$LOG_FILE"
