@@ -846,6 +846,30 @@ encode-queue|$MONTHLY_STALE_MIN|Encode queue report
 storage-report|$MONTHLY_STALE_MIN|Storage report
 EOF
 
+# --- Report freshness ---
+# A log file only proves that a script started: metadata-audit.sh logged a
+# Python traceback on every run for over a week while its log stayed fresh.
+# Report-producing tasks must therefore also leave a fresh JSON behind.
+while IFS='|' read -r report_name report_max_age report_label; do
+    [ -z "$report_name" ] && continue
+    report_file="$REPORT_DIR/$report_name"
+    if [ ! -f "$report_file" ]; then
+        WARNINGS+=("$report_label has never produced reports/$report_name")
+        continue
+    fi
+    report_age_min=$(( ( $(date +%s) - $(stat -c %Y "$report_file" 2>/dev/null || date +%s) ) / 60 ))
+    if [ "$report_age_min" -gt "$report_max_age" ]; then
+        WARNINGS+=("$report_label is stale (reports/$report_name is $((report_age_min / 1440))d old, expected within $((report_max_age / 1440))d) — last run likely failed")
+    fi
+done <<EOF
+metadata-audit.json|$WEEKLY_STALE_MIN|Metadata audit
+library-catalog.json|$WEEKLY_STALE_MIN|Library catalog
+episode-gaps.json|$WEEKLY_STALE_MIN|Episode gaps
+plex-vs-arrs.json|$WEEKLY_STALE_MIN|Plex vs ARRs comparison
+encode-queue.json|$MONTHLY_STALE_MIN|Encode queue
+storage-report.json|$MONTHLY_STALE_MIN|Storage usage
+EOF
+
 # --- PiBoard data collector heartbeat (cron every minute) ---
 PIBOARD_DATA_FILE="$HOME/docker/piboard/data/system-status.json"
 piboard_data_age_min=-1

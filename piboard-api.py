@@ -1077,7 +1077,7 @@ def link_aura_set(payload: dict) -> dict:
         poster_set_id = row[0]
     else:
         c.execute("""
-            INSERT INTO PosterSets (set_id, type, title, user, date_created, date_updated)
+            INSERT INTO PosterSets (set_id, type, title, creator, date_created, date_updated)
             VALUES (?, ?, ?, ?, strftime('%Y-%m-%d %H:%M:%S+00:00', 'now'), strftime('%Y-%m-%d %H:%M:%S+00:00', 'now'))
         """, (set_id, item_type, set_title, set_creator))
         poster_set_id = c.lastrowid

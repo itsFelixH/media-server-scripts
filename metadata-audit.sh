@@ -264,7 +264,7 @@ cur = conn.cursor()
 
 # Query all saved sets for movies
 cur.execute("""
-    SELECT m.rating_key, m.tmdb_id, m.title, p.set_id, p.title, p.user,
+    SELECT m.rating_key, m.tmdb_id, m.title, p.set_id, p.title, p.creator,
            s.poster_selected, s.backdrop_selected
     FROM MediaItems m
     JOIN SavedItems s ON m.tmdb_id = s.tmdb_id AND m.library_title = s.library_title
@@ -273,9 +273,9 @@ cur.execute("""
 """)
 movie_rows = cur.fetchall()
 aura_movies = {}
-for rk, tmdb_id, title, set_id, set_title, user, p_sel, b_sel in movie_rows:
+for rk, tmdb_id, title, set_id, set_title, creator, p_sel, b_sel in movie_rows:
     rk_str = str(rk)
-    creator_clean = user.strip() if user else "Unknown"
+    creator_clean = creator.strip() if creator else "Unknown"
     if rk_str not in aura_movies:
         aura_movies[rk_str] = {
             "tmdb_id": tmdb_id,
@@ -298,7 +298,7 @@ for rk, tmdb_id, title, set_id, set_title, user, p_sel, b_sel in movie_rows:
 
 # Query all saved sets for shows
 cur.execute("""
-    SELECT m.rating_key, m.tmdb_id, m.title, p.set_id, p.title, p.user,
+    SELECT m.rating_key, m.tmdb_id, m.title, p.set_id, p.title, p.creator,
            s.poster_selected, s.backdrop_selected, s.season_poster_selected, s.titlecard_selected
     FROM MediaItems m
     JOIN SavedItems s ON m.tmdb_id = s.tmdb_id AND m.library_title = s.library_title
@@ -307,9 +307,9 @@ cur.execute("""
 """)
 show_rows = cur.fetchall()
 aura_shows = {}
-for rk, tmdb_id, title, set_id, set_title, user, p_sel, b_sel, sp_sel, tc_sel in show_rows:
+for rk, tmdb_id, title, set_id, set_title, creator, p_sel, b_sel, sp_sel, tc_sel in show_rows:
     rk_str = str(rk)
-    creator_clean = user.strip() if user else "Unknown"
+    creator_clean = creator.strip() if creator else "Unknown"
     if rk_str not in aura_shows:
         aura_shows[rk_str] = {
             "tmdb_id": tmdb_id,
