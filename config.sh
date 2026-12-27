@@ -23,7 +23,7 @@
 #               THRESH_TEMP_WARN, THRESH_SMART_TEMP_WARN, THRESH_CONTAINER_RESTART_WARN,
 #               THRESH_TASK_STALE_MIN, THRESH_BACKUP_MAX_AGE_DAYS,
 #               THRESH_BACKUP_SIZE_DRIFT_PCT, THRESH_PIBOARD_DATA_STALE_MIN,
-#               THRESH_RENAG_HOURS
+#               THRESH_RENAG_HOURS, UMTK_OVERLAY_GRACE_MIN
 #   Retention:  RETENTION_DAYS (+ aliases: RETENTION_LOGS_DAYS, RETENTION_BACKUPS_DAYS,
 #               RETENTION_UMTK_LOGS_DAYS)
 #   Notify:     NOTIFY_ON_SUCCESS, NOTIFY_ON_FAILURE, FOOTER_PREFIX
@@ -190,6 +190,7 @@ THRESH_BACKUP_MAX_AGE_DAYS=8          # weekly backup + 1 day grace
 THRESH_BACKUP_SIZE_DRIFT_PCT=40       # shrink vs. the previous archive that is suspicious
 THRESH_PIBOARD_DATA_STALE_MIN=15      # dashboard collector heartbeat (runs every minute)
 THRESH_RENAG_HOURS=6                  # re-alert an unchanged issue after N hours
+UMTK_OVERLAY_GRACE_MIN=10             # UMTK just rewrote its overlay YMLs — fix-umtk-overlays.sh follows 5 min later
 
 # Retention (single config value, applied uniformly)
 RETENTION_DAYS="$(_cfg retention_days 30)"
